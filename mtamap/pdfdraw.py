@@ -182,7 +182,7 @@ class Interpreter:
     # ---- main loop ----
     def run(self, data, res, ctm, tag="page", alpha=None, out=None):
         gs = {"ctm": ctm, "fill": (0, 0, 0), "stroke": (0, 0, 0), "lw": 1.0, "fcs": None, "scs": None,
-              "Tc": 0, "Tw": 0, "Tz": 100, "TL": 0, "Tf": None, "Tfs": 1, "dash": None, "cap": 0,
+              "Tc": 0, "Tw": 0, "Tz": 100, "TL": 0, "Tf": None, "Tfs": 1, "dash": None, "cap": 0, "join": 0,
               "fill_alpha": 1.0, "stroke_alpha": 1.0}
         # A form drawn see-through (a transparency group) passes its opacity on: it multiplies whatever the form's
         # own drawing sets (the Staten Island Railway's line is drawn at full opacity inside a form drawn at 60%).
@@ -233,6 +233,8 @@ class Interpreter:
                 gs["dash"] = (list(arr), o[-1]) if arr else None
             elif op == "J":
                 gs["cap"] = int(o[-1])
+            elif op == "j":
+                gs["join"] = int(o[-1])
             elif op == "gs":
                 # Graphics state: only the opacity matters here (the paper map draws a few things see-through,
                 # such as the Staten Island Railway's pale line).
@@ -304,7 +306,7 @@ class Interpreter:
                                "stroke_pattern": op in ("S", "s", "B", "B*", "b", "b*") and gs.get("stroke_pattern")}
                     alpha = {k: group[k] * gs[k] for k in ("fill_alpha", "stroke_alpha") if group[k] * gs[k] < 0.999}
                     (self.paths if out is None else out).append({"segs": path, "fill": fill, "stroke": stroke, "lw": gs["lw"] * scale,
-                                       "evenodd": op.endswith("*"), "tag": tag, "dash": dash, "cap": gs["cap"], **alpha,
+                                       "evenodd": op.endswith("*"), "tag": tag, "dash": dash, "cap": gs["cap"], "join": gs["join"], **alpha,
                                        **{k: v for k, v in painted.items() if v}})
                 path = []
             elif op in ("W", "W*"):

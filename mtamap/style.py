@@ -55,6 +55,31 @@ def to_mpl_path(segs):
     return Path(verts, codes) if verts else None
 
 
+TRIM = 0.5  # map units
+
+
+def trimmed(segs):
+    """A casing's path, a hair shorter at both ends. Where a line and its casing both end square, they end on exactly the
+    same edge, and smoothing that edge lets a little of the casing through: a faint black cut across the line on the dark
+    map wherever such a piece meets the next (the Q below 34 St). Stopping the casing short leaves nothing to let through."""
+    def toward(a, b):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        length = np.linalg.norm(b - a)
+        return tuple(a + (b - a) * min(TRIM / length, 0.5)) if length > 0 else tuple(a)
+
+    if len(segs) < 2 or any(kind not in "LC" for kind, _ in segs[1:]) or segs[0][0] != "M":
+        return segs  # only plain open lines
+    first = lambda seg: seg[1][0] if seg[0] == "C" else seg[1]  # the point a segment sets off toward
+    segs = [("M", toward(segs[0][1], first(segs[1]))), *segs[1:]]
+    kind, v = segs[-1]
+    if kind == "C":
+        segs[-1] = ("C", (v[0], v[1], toward(v[2], v[1])))
+    else:
+        before = segs[-2][1][2] if segs[-2][0] == "C" else segs[-2][1]
+        segs[-1] = ("L", toward(v, before))
+    return segs
+
+
 def lum(c):
     return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 
@@ -101,11 +126,13 @@ def prepare(drawing):
     for i, p in enumerate(paths):
         p["casing"] = False
         p["pattern_casing"] = False
+        p["trim"] = False
         s = p["stroke"]
         if s is not None and is_neutral(s) and lum(s[:3]) > 0.93 and p["fill"] is None:
             for q in paths[i + 1: i + 3]:
                 if q["stroke"] is not None and q["segs"] == p["segs"] and q["lw"] < p["lw"]:
                     p["casing"] = True
+                    p["trim"] = p["cap"] == 0 and q["cap"] == 0  # both end square: see trimmed()
                     break
                 # Under a hatched (part-time) line: also a casing, but only for drawing (the station matching never
                 # saw these as casings, so its flag stays as it was).
@@ -118,7 +145,7 @@ def prepare(drawing):
     # Small white rectangles are either pieces of letters inside a station circle or route symbol (straight
     # letters like "1", "E", "L" are drawn as rectangles) or *masks*: white patches that hide a line behind
     # a label on the paper map. Masks must turn black on our black map; letter pieces must stay white.
-    badges = [(p["lo"], p["hi"]) for p in paths
+    badges = [(i, p["lo"], p["hi"]) for i, p in enumerate(paths)
               if p["fill"] is not None and p["curves"] and 5 <= max(p["hi"] - p["lo"]) <= 40  # up to the 35-unit SIR symbol
               and abs((p["hi"] - p["lo"])[0] - (p["hi"] - p["lo"])[1]) < 1.5]  # roughly round filled shapes
     # Land: the white shapes painted over the water before the first park (the base layer of the map): the boroughs,
@@ -128,11 +155,13 @@ def prepare(drawing):
     for i, p in enumerate(paths):
         f = p["fill"]
         p["land"] = i < first_park and f is not None and len(f) <= 3 and is_neutral(f) and lum(f[:3]) > 0.93
-    for p in paths:
+    # A letter is painted after its circle. A white rectangle painted before the circle over it is a mask that only
+    # reaches under it (at 28 St on the R, where its corner showed as a white speck beside the circle).
+    for i, p in enumerate(paths):
         f = p["fill"]
         p["mask"] = (f is not None and p["stroke"] is None and not p["curves"] and is_neutral(f)
                      and lum(f[:3]) > 0.93 and max(p["hi"] - p["lo"]) < 40
-                     and not inside_any((p["lo"] + p["hi"]) / 2, badges))
+                     and not inside_any((p["lo"] + p["hi"]) / 2, [(lo, hi) for k, lo, hi in badges if k < i]))
     # Part-time stops are white circles ringed in black with a black number (the 5 on White Plains Rd): their number
     # stays black on the dark map, like the letters on yellow bullets, instead of turning white like label ink.
     bullets += [(p["lo"], p["hi"]) for p in paths
@@ -167,6 +196,29 @@ def mark_outlined(drawing):
                   & (centers[:, 1] >= t["y"] - 0.3 * t["size"]) & (centers[:, 1] <= t["y"] + 0.9 * t["size"])
                   & (sizes <= t["size"] * 1.3))
         t["outlined"] = inside.sum() >= 0.8 * letters
+    # The same goes for icons (the airplane and bus beside those labels): the map paints an outlined copy over the icon
+    # font's, a fraction of a unit away, and drawing both doubles the bus. The icon is kept, because it is recolored as a
+    # whole for the dark map, but moved to exactly where the copy is; the copy is left out.
+    icons = {}
+    for q in drawing.get("icons", []):
+        icons.setdefault(q["tag"], []).append(q)
+    shapes = [p for p in drawing["paths"] if p["fill"] is not None and p["stroke"] is None and p["curves"]]
+    for parts in icons.values():
+        plate = max(parts, key=lambda q: (q["hi"] - q["lo"]).prod())  # its largest part
+        if plate["fill"] is None:
+            continue
+        lo, size = plate["lo"], plate["hi"] - plate["lo"]
+        for p in shapes:
+            if (np.abs((p["hi"] - p["lo"]) - size).max() < 1 and np.abs((p["lo"] + p["hi"]) / 2 - lo - size / 2).max() < 1.2
+                    and np.abs(np.subtract(p["fill"][:3], plate["fill"][:3])).max() < 0.15):
+                scale, to = (p["hi"] - p["lo"]) / size, p["lo"]
+                move = lambda q: tuple(to + (np.asarray(q, float) - lo) * scale)
+                for q in shapes:  # the copy's own parts
+                    q["icon_copy"] = q.get("icon_copy") or bool((q["lo"] >= p["lo"] - 0.1).all() and (q["hi"] <= p["hi"] + 0.1).all())
+                for q in parts:
+                    q["segs"] = [(k, None if v is None else tuple(map(move, v)) if k == "C" else move(v)) for k, v in q["segs"]]
+                    q["lo"], q["hi"] = bbox(q["segs"])
+                break
 
 
 def inside_any(pt, boxes, pad=0.5):
@@ -280,6 +332,13 @@ HATCH_WIDTH = 0.8
 HATCH_WASH = 0.35  # opacity of the route color under the stripes, on the dark map
 
 
+# How a stroke ends and turns its corners, as the PDF numbers them. The map draws each route line in several pieces, and
+# their round ends are what joins one piece to the next: with square ends the pieces only just touch, or stop short of each
+# other, and a thin cut shows across the line (the R at 23 St, the N and Q below 34 St).
+CAPS = {0: "butt", 1: "round", 2: "projecting"}
+JOINS = {0: "miter", 1: "round", 2: "bevel"}
+
+
 def pattern_of(p):
     """The route color of a patterned (hatched) stroke or fill, or None."""
     return p.get("stroke_pattern") or p.get("fill_pattern")
@@ -304,7 +363,8 @@ def hatched(ax, p, lw_scale, zorder, theme):
     color = pattern_of(p)
     if p.get("stroke_pattern"):
         lines = [LineString(v) for v in path.to_polygons(closed_only=False) if len(v) > 1]
-        area = unary_union([line.buffer(p["lw"] / 2, cap_style=2, join_style=1) for line in lines])
+        ends = {0: "flat", 1: "round", 2: "square"}[p.get("cap", 0)]  # shapely's names for the same three
+        area = unary_union([line.buffer(p["lw"] / 2, cap_style=ends, join_style="round") for line in lines])
     else:
         area = unary_union([Polygon(v).buffer(0) for v in path.to_polygons() if len(v) > 2])
     if area.is_empty:
@@ -357,11 +417,11 @@ def draw_official(ax, drawing, bullets, lw_scale, text_scale, zorder=0, theme="d
             hatched(ax, p, lw_scale, zorder + n * 1e-6, theme)  # a part-time service's hatched line, as on paper
             n += 1
             continue
-        st = path_style(p, bullets)
+        st = None if p.get("icon_copy") else path_style(p, bullets)
         if st is None:
             continue
         fc, ec = st
-        path = to_mpl_path(p["segs"])
+        path = to_mpl_path(trimmed(p["segs"]) if p.get("trim") else p["segs"])
         lw = p["lw"] * lw_scale if ec is not None else 0
         # As see-through as on paper (the Staten Island Railway's pale line is its blue at 60%).
         fc = (*fc[:3], p.get("fill_alpha", 1.0)) if fc is not None else None
@@ -369,8 +429,8 @@ def draw_official(ax, drawing, bullets, lw_scale, text_scale, zorder=0, theme="d
         ax.add_patch(PathPatch(path, facecolor=fc if fc is not None else "none",
                                edgecolor=ec if ec is not None else "none", lw=lw,
                                linestyle=dashes(p, lw_scale, lw) if ec is not None else "solid",
-                               zorder=zorder + n * 1e-6, capstyle="round" if p.get("dash") and p.get("cap") == 1 else "butt",
-                               joinstyle="miter"))
+                               zorder=zorder + n * 1e-6, capstyle=CAPS[p.get("cap", 0)],
+                               joinstyle=JOINS[p.get("join", 0)]))
         n += 1
     # The icon font's symbols beside station names (accessibility, police, warning, airport, bus) and some route
     # symbols (the black circles and diamonds of part-time and express services, the one-way arrows): self-contained
@@ -405,7 +465,8 @@ def draw_official(ax, drawing, bullets, lw_scale, text_scale, zorder=0, theme="d
         fc = ink(p["fill"], p.get("fill_alpha", 1.0)) if p["fill"] is not None else "none"
         ec = ink(p["stroke"], p.get("stroke_alpha", 1.0)) if p["stroke"] is not None else "none"
         ax.add_patch(PathPatch(to_mpl_path(p["segs"]), facecolor=fc, edgecolor=ec,
-                               lw=p["lw"] * lw_scale if p["stroke"] is not None else 0, zorder=zorder + 0.5))
+                               lw=p["lw"] * lw_scale if p["stroke"] is not None else 0, zorder=zorder + 0.5,
+                               capstyle=CAPS[p.get("cap", 0)], joinstyle=JOINS[p.get("join", 0)]))
     for t in drawing["texts"]:
         c = text_style(t, bullets)
         if c is None:

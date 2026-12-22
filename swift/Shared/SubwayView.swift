@@ -771,29 +771,27 @@ final class SubwayView: NSView {
     }
 
     /// The next-train board's height for this width: as tall as its content, with 3 trains each way for one station and 2
-    /// for more. If that would be taller than `comfortable` (`maxHeight` unless given), the service alerts go on one line of
-    /// moving text per station, and if it still would be, it lists one train fewer each way. Sets the board's row count and
-    /// how it shows alerts.
+    /// for more, and a line of service alerts at each station that has any. If that would be taller than `comfortable`
+    /// (`maxHeight` unless given), it lists one train fewer each way. Sets the board's row count and whether it shows alerts.
     private func boardHeight(width: CGFloat, maxHeight: CGFloat, comfortable: CGFloat? = nil) -> CGFloat {
         let stations = settings.homeStations.filter { network?.stations[$0] != nil }.count
-        func needs(_ rows: Int, _ style: NextTrainsView.AlertStyle) -> CGFloat {
-            let alerts = nextTrains.alertLines(width: width, style: style)
-            return NextTrainsView.height(stations: stations, perDirection: rows, width: width, alertLines: alerts.lines,
-                                         alertStations: alerts.stations)
+        let alerts = nextTrains.boards.filter { !$0.alerts.isEmpty }.count
+        func needs(_ rows: Int, alerts: Int) -> CGFloat {
+            NextTrainsView.height(stations: stations, perDirection: rows, width: width, alertLines: alerts)
         }
         for rows in stride(from: stations <= 1 ? 3 : 2, through: 1, by: -1) {
             // One train each way is the least it can list, so that may take all the room there is.
             let room = rows > 1 ? comfortable ?? maxHeight : maxHeight
-            for style in [NextTrainsView.AlertStyle.written, .moving] where needs(rows, style) <= room {
+            if needs(rows, alerts: alerts) <= room {
                 nextTrains.perDirection = rows
-                nextTrains.alertStyle = style
-                return needs(rows, style).rounded()
+                nextTrains.showsAlerts = true
+                return needs(rows, alerts: alerts).rounded()
             }
         }
         // A very small window: the trains alone.
         nextTrains.perDirection = 1
-        nextTrains.alertStyle = .hidden
-        return min(needs(1, .hidden), maxHeight).rounded()
+        nextTrains.showsAlerts = false
+        return min(needs(1, alerts: 0), maxHeight).rounded()
     }
 
     /// Gives a panel or the board the look of a card floating over the map (close-up), or none (split).

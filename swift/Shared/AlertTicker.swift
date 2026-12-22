@@ -1,8 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// One line of moving text: a station's service alerts, where the next-train board has no room to write them out
-/// (NextTrainsView). It holds still at the start, slides along until every alert has passed, and begins again; a text
+/// One line of moving text: a station's service alerts on the next-train board (NextTrainsView). It holds still at the start, slides along until every alert has passed, and begins again; a text
 /// that fits just stays put. With the Mac's "Reduce motion" setting it steps along a page at a time instead of sliding.
 ///
 /// Each alert is drawn once, into an image; Core Animation then slides the images, so the app itself does no work while
@@ -110,7 +109,7 @@ final class AlertTicker: NSView {
         guard let ctx = CGContext(data: nil, width: Int(width * scale), height: Int((height * scale).rounded(.up)), bitsPerComponent: 8,
                                   bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        // Top to bottom, like the board, so the letters sit on the line just as they do when an alert is written out.
+        // Top to bottom, like the board, so the letters sit on the line beside its warning sign.
         ctx.translateBy(x: 0, y: CGFloat(ctx.height))
         ctx.scaleBy(x: scale, y: -scale)
         let previous = NSGraphicsContext.current

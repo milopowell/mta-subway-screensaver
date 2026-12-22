@@ -25,6 +25,8 @@ import AppKit
 //   --path-report <file>                 check the track every hop is drawn along; writes <file>.png
 //   --record-feeds DIR [--seconds S]     save the live feeds every 30 s for S seconds (3600), for --replay
 //   --replay DIR [--time-lapse --json F --follow TRIP] replay a recording through the motion (or the time-lapse) and check every move
+//   --drawing-audit <mta.pdf> [--light --map FILE --json F]  our drawing of the map against the MTA's own PDF, pixel by pixel:
+//                                        every line in the same place and color, no cuts, no stray marks
 //   --pixel-audit [--route R --light --png DIR --json F]  every line run's glides against the finished map picture:
 //                                        hidden exactly where another line covers them, on a line, in its middle
 //   --station-audit [--route R --light --png DIR --json F]  where every train stands: on a circle, its track or nothing;
@@ -548,6 +550,30 @@ if let dir = value(after: "--replay") {
     if let json = value(after: "--json") {
         try JSONSerialization.data(withJSONObject: audit.summary, options: [.sortedKeys, .prettyPrinted])
             .write(to: URL(fileURLWithPath: json))
+    }
+    exit(0)
+}
+
+if let original = value(after: "--drawing-audit") {
+    // Our map against the MTA's PDF it was drawn from (DrawingAudit): are all the lines in the same places and colors, whole,
+    // and is there nothing on the dark map that shouldn't be there? --map FILE: check that PDF instead of the bundled one.
+    let isLight = arguments.contains("--light"), resources = SubwayView.resources
+    let bundled = { (name: String) in resources.url(forResource: name, withExtension: "pdf") }
+    guard let hooks = SubwayView(frame: .zero).testHooks,
+          let map = value(after: "--map").map({ URL(fileURLWithPath: $0) }) ?? bundled(isLight ? "map_light" : "map_black")
+    else { fail("network.json or the map isn't bundled") }
+    guard let audit = DrawingAudit(original: URL(fileURLWithPath: original), ours: map, light: isLight ? nil : bundled("map_light"), network: hooks.network)
+    else { fail("couldn't read \(original) (the notebook downloads it to data/subway_diagram.pdf)") }
+    let (linePixels, spots) = audit.run()
+    for spot in spots.prefix(60) {
+        print(String(format: "  %@: %.1f x %.1f units at %.1f, %.1f (%d pixels)", spot.kind.rawValue, spot.box.width, spot.box.height,
+                     spot.box.midX, spot.box.midY, spot.pixels))
+    }
+    var counts = ["line pixels": linePixels]
+    for kind in DrawingAudit.Kind.allCases { counts[kind.rawValue] = spots.filter { $0.kind == kind }.count }
+    print(counts.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", "))
+    if let json = value(after: "--json") {
+        try JSONSerialization.data(withJSONObject: counts, options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: json))
     }
     exit(0)
 }

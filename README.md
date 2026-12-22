@@ -116,7 +116,7 @@ At 20 times speed there are dozens of stops and starts every second, so the time
 
 The next-train board lists the MTA's service alerts for each home station's lines, under the station's name: a small yellow warning sign, then the alert's main message with route names drawn as small route symbols, as on the MTA's own notices ("Downtown (1) skips 125 St"). An alert is listed when it's active now and either names that station (or another part of its complex) for one of its routes, or is about a whole line that serves the station at this time of day ("(F) trains are disrupted and rerouted in Brooklyn"). What serves it now comes from the timetable (the routes scheduled to stop there within half an hour, looked up every 5 minutes) and the trains coming. So 79 St, which the 2 serves only late at night, doesn't list a daytime delay on the 2 in the Bronx, while a suspended line, still in the timetable, is listed. Alerts naming the station come first. 
 
-Nothing is ever cut short. Alerts are written out in full where there's room (the MTA's longest run to about 160 characters, four or five lines on the close-up's board). When the board would be too tall with them written out, each station's alerts share one line of moving text instead (`AlertTicker`): it holds still for three seconds, slides through every alert at an easy reading pace, and begins again. A station with more than two alerts gets the moving line in any case. Only then, if the board is still too tall, does it list one train fewer each way. (A window too small even for that, such as a 1280 × 800 one in the split layout with four stations, leaves the alerts out rather than the trains.) The text is drawn once and moved by Core Animation, like the trains' glides, so it costs the app nothing while it moves. With the Mac's **Reduce motion** setting it steps along a page at a time instead of sliding.
+A station's alerts always take one line, however many there are and however long (the MTA's longest run to about 160 characters). If they fit, the line stands still; otherwise it moves (`AlertTicker`): it holds still for three seconds, slides through every alert at an easy reading pace, and begins again, so nothing is ever cut short. If the board is too tall with those lines, it lists one train fewer each way. (A window too small even for that, such as a 1280 × 800 one in the split layout with four stations, leaves the alerts out rather than the trains.) The text is drawn once and moved by Core Animation, like the trains' glides, so it costs the app nothing while it moves. With the Mac's **Reduce motion** setting it steps along a page at a time instead of sliding. A snapshot shows only the start of the line, ending in "…".
 
 Alerts can be turned off: **Show service alerts** in the screensaver's Options sheet, or **View > Show Service Alerts** in the preview app (`--no-alerts` in a snapshot). Turned off, the board leaves them out and the alerts feed isn't downloaded at all.
 
@@ -181,14 +181,20 @@ After those fixes 6 minor problems remained. The line-by-line check of 22 Decemb
 
 ### Every line checked against the picture
 
-The line runs check the motion against the app's own idea of the map. On 22 December 2026 every line was checked against the finished pictures as well, and each of the 29 routes was looked at stop by stop. Three checks came out of it, all part of `tools/check.sh`:
+The line runs check the motion against the app's own idea of the map. On 22 December 2026 every line was checked against the finished pictures as well, and each of the 29 routes was looked at stop by stop. These checks came out of it, all part of `tools/check.sh`:
 
 - **`--pixel-audit`** (`--light` for the light map) follows every hop over the finished map picture and compares the color under the dot with where the app hides it: hidden where the picture shows the train's own line on top, or showing where another line covers it.
 - **`--film-audit`** has Core Animation draw the real dot at moments along every crossing, off screen, and reads the picture back: is the dot where the glide should have it, and is it covered just where the upper line's band is?
 - **`--station-audit`** says for every stop of every route whether the train stands on a circle, on its own track, or on neither. `--png DIR` draws a sheet per route with the train's bullet at every stop. (The 5 stops it lists as "on nothing" are fine: a label's thin leader line or a passage is drawn over the track there.)
 
+Those three follow the trains over our own drawing of the map, so they can't tell when the drawing itself is wrong. It was: thin cuts ran across some lines, most of them in Midtown (the R at 23 St, the yellow lines below 34 St, the B, F, M and E), and every check passed. A fourth check now compares the drawing with the MTA's PDF:
+
+- **`--drawing-audit data/subway_diagram.pdf`** (`--light` for the light map) draws both maps at 6 pixels per map unit. Wherever the MTA's shows a route line's color, ours must show the same color, and the dark map may have nothing bright where the light one has open land. The striped part-time lines (we space the stripes ourselves) and the Staten Island Railway (printed see-through) are left out.
+
 What they found, now fixed:
 
+- **Cuts across lines.** The MTA draws each line in several pieces whose round ends overlap; we gave every piece square ends, which left a gap where two met at an angle. `mtamap/style.py` now uses each piece's own ends and corners, and trims square-ended separators slightly so they don't show through at the joints.
+- **Stray marks on the dark map.** Three white patches were taken for station backgrounds and stayed white (the speck by the R at 28 St), and an airport and bus icon at LaGuardia was drawn twice.
 - **Stations on the wrong circle.** Some neighbors had each other's circles, so trains rode back over the hop they'd just made (the 7 at 90 St, Junction Blvd and 103 St; the Staten Island Railway at St George and Tompkinsville). They're in `MAP_FIXES`, and `OfficialMap.out_of_order` now warns in §4 if a new map edition brings more.
 - **Where a train stands without a circle of its own** (late nights, reroutes, an express making local stops): on its own line beside the station; if another line is drawn over that spot, on that line's circle (the late-night 2 at 50 St, on the 1's); otherwise on a circle lettered with its color.
 - **Over and under.** A same-colored line where the train's own is missing is a junction, not an overpass, and nothing is hidden inside a station's pill.
@@ -310,7 +316,7 @@ mta-screensaver/
 │   ├── make_icons.swift       draws the app icons (preview app and sandbox)
 │   ├── setup.sh               one command from a fresh copy to an installed screensaver (Python, notebook, build)
 │   ├── install_apps.sh        builds the preview app and the sandbox and installs them in ~/Applications
-│   ├── check.sh               the motion check: line runs and every recording replayed, against the saved results
+│   ├── check.sh               the full check: the map's drawing, every line, and every recording replayed, against the saved results
 │   ├── record_feeds.sh        records the live feeds into data/recordings/ for the check
 │   ├── install_saver.sh       builds the screensaver and installs it in ~/Library/Screen Savers
 │   ├── compare_swift_python.py  checks Swift places every train exactly where the notebook does
@@ -460,6 +466,7 @@ cd ~/mta-screensaver/swift && APP=build/DerivedData/Build/Products/Release/Subwa
 | `$APP --path-report out` | Checks the track every hop follows; writes `out.png` with straight hops in red |
 | `$APP --replay ../data/recordings/NAME [--time-lapse] [--follow TRIP]` | Replays a recording through the motion (or the time-lapse) and checks every train's moves (see The motion check) |
 | `$APP --line-runs --png out` | Runs one train along every stop pattern of every line and checks every move its dot makes (see Line runs); `out/` gets a map per route and a close-up of each problem |
+| `$APP --drawing-audit ../data/subway_diagram.pdf [--light]` | Compares our drawing of the map with the MTA's PDF, pixel by pixel: every line in place, whole and in its color, and no stray marks |
 | `$APP --pixel-audit [--light]` | Follows every hop over the finished map picture: is the dot hidden exactly where another line is drawn over its track? |
 | `$APP --film-audit` | Has Core Animation draw the real dots along every crossing and reads the pictures back |
 | `$APP --station-audit --png out [--light]` | Where a train of every route stands at every stop; `out/` gets a sheet per route |

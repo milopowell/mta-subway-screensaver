@@ -77,18 +77,11 @@ final class NextTrainsView: NSView {
     /// Trains listed each way at each station (set by SubwayView's layout).
     var perDirection = 2 { didSet { needsDisplay = true; updateTickers() } }
 
-    /// How a station's service alerts are shown under its name. Nothing is ever cut short: what isn't written out can be
-    /// read as it moves past.
-    enum AlertStyle {
-        case written  // in full, over as many lines as they take
-        case moving  // all on one line of moving text (AlertTicker)
-        case hidden  // no room for even that (a very small window)
-    }
-    /// Set by SubwayView's layout: moving when the board would be too tall with the alerts written out.
-    var alertStyle = AlertStyle.written { didSet { needsDisplay = true; updateTickers() } }
-    /// A station with more alerts than this, or one longer than this many lines, gets moving text in any case.
-    private static let alertsWritten = 2, alertLinesWritten = 6
-    /// The moving lines on the board, by station.
+    /// A station's service alerts always take exactly one line under its name, however many and however long they are: text
+    /// that doesn't fit moves past (AlertTicker), so nothing is cut short. Turned off by SubwayView's layout only where
+    /// there's no room for even that line (a very small window).
+    var showsAlerts = true { didSet { needsDisplay = true; updateTickers() } }
+    /// The alert lines on the board, by station.
     private var tickers: [String: AlertTicker] = [:]
     /// Screen pixels per point, and the Mac's "Reduce motion" setting, for the moving text.
     var scale: CGFloat = 2 { didSet { updateTickers() } }
@@ -96,13 +89,8 @@ final class NextTrainsView: NSView {
     /// For pictures of the board (snapshots), which can't show the moving layers: draws the start of the text instead.
     var drawsMovingText = false
 
-    /// How this station's alerts are shown on a board this wide, when the board as a whole uses `style`.
-    private func shownStyle(_ board: StationBoard, _ style: AlertStyle, unit: CGFloat, width: CGFloat) -> AlertStyle {
-        guard style == .written, !board.alerts.isEmpty else { return board.alerts.isEmpty ? .hidden : style }
-        let tooMany = board.alerts.count > NextTrainsView.alertsWritten
-            || board.alerts.contains { alertLineCount($0, unit: unit, width: width) > NextTrainsView.alertLinesWritten }
-        return tooMany ? .moving : .written
-    }
+    /// Whether this station has an alert line.
+    private func hasAlertLine(_ board: StationBoard) -> Bool { showsAlerts && !board.alerts.isEmpty }
     /// route → (background color, letter color), from network.json.
     var routeColors: [String: (NSColor, NSColor)] = [:]
 
@@ -115,8 +103,8 @@ final class NextTrainsView: NSView {
     private static let trainRow: CGFloat = 2.1  // a large route symbol and the minutes
     private static let stationGap: CGFloat = 1.0
     private static let bottomMargin: CGFloat = 0.6
-    private static let alertLine: CGFloat = 1.15  // one line of a service alert
-    private static let alertGap: CGFloat = 0.35  // after a station's alerts
+    private static let alertLine: CGFloat = 1.15  // a station's line of service alerts
+    private static let alertGap: CGFloat = 0.35  // after it
     private static let alertSize: CGFloat = 0.8  // their text, in units
     private static let alertIndent: CGFloat = 1.3  // room for the warning sign
 
@@ -125,69 +113,46 @@ final class NextTrainsView: NSView {
         min(max(width / 20, 11), 18)
     }
 
-    /// The height the board needs for `stations` stations with `perDirection` rows each way, plus `alertLines` lines of
-    /// service alerts over `alertStations` stations (`alertLines(_:width:)`).
-    static func height(stations: Int, perDirection: Int, width: CGFloat, alertLines: Int = 0, alertStations: Int = 0) -> CGFloat {
+    /// The height the board needs for `stations` stations with `perDirection` rows each way, `alertLines` of them with a line
+    /// of service alerts.
+    static func height(stations: Int, perDirection: Int, width: CGFloat, alertLines: Int = 0) -> CGFloat {
         let unit = unit(forWidth: width)
         guard stations > 0 else { return (headerRows + trainRow + bottomMargin) * unit }
         let station = nameRow + labelRow + CGFloat(perDirection) * trainRow
-        let alerts = CGFloat(alertLines) * alertLine + CGFloat(alertStations) * alertGap
+        let alerts = CGFloat(alertLines) * (alertLine + alertGap)
         return (headerRows + CGFloat(stations) * station + CGFloat(stations - 1) * stationGap + alerts + bottomMargin) * unit
     }
 
-    /// How many lines the boards' service alerts take at this width when shown in this style, and over how many stations.
-    func alertLines(width: CGFloat, style: AlertStyle) -> (lines: Int, stations: Int) {
-        let unit = NextTrainsView.unit(forWidth: width)
-        var lines = 0, stations = 0
-        for board in boards {
-            switch shownStyle(board, style, unit: unit, width: width) {
-            case .written: lines += board.alerts.reduce(0) { $0 + alertLineCount($1, unit: unit, width: width) }
-            case .moving: lines += 1
-            case .hidden: continue
-            }
-            stations += 1
-        }
-        return (lines, stations)
-    }
+    // ---- Alert lines ----
 
-    // ---- Moving alerts ----
-
-    /// Where each line of moving text goes: the same steps down the board as `draw` takes.
-    private func movingLines() -> [(board: StationBoard, frame: CGRect)] {
+    /// Where each station's alert line goes: the same steps down the board as `draw` takes.
+    private func alertLines() -> [(board: StationBoard, frame: CGRect)] {
         let unit = NextTrainsView.unit(forWidth: bounds.width), left = unit * (1 + NextTrainsView.alertIndent)
         var y = unit * NextTrainsView.headerRows, lines: [(StationBoard, CGRect)] = []
         for board in boards {
             y += unit * NextTrainsView.nameRow
-            switch shownStyle(board, alertStyle, unit: unit, width: bounds.width) {
-            case .written:
-                let count = board.alerts.reduce(0) { $0 + alertLineCount($1, unit: unit, width: bounds.width) }
-                y += unit * (CGFloat(count) * NextTrainsView.alertLine + NextTrainsView.alertGap)
-            case .moving:
+            if hasAlertLine(board) {
                 lines.append((board, CGRect(x: left, y: y, width: bounds.width - unit - left, height: unit * NextTrainsView.alertLine)))
                 y += unit * (NextTrainsView.alertLine + NextTrainsView.alertGap)
-            case .hidden:
-                break
             }
             y += unit * (NextTrainsView.labelRow + CGFloat(perDirection) * NextTrainsView.trainRow + NextTrainsView.stationGap)
         }
         return lines.filter { $0.1.width > 0 && $0.1.maxY <= bounds.height }
     }
 
-    /// Puts a line of moving text at each station that needs one. The boards are set again every second, so a line whose
+    /// Puts an alert line at each station that has alerts. The boards are set again every second, so a line whose
     /// text and size haven't changed is left alone (AlertTicker.Content) and moves on undisturbed.
     private func updateTickers() {
         let unit = NextTrainsView.unit(forWidth: bounds.width)
         var unused = tickers
-        if boards.contains(where: { !$0.alerts.isEmpty }), alertStyle != .hidden {
-            for (board, frame) in movingLines() {
-                let ticker = tickers[board.station] ?? AlertTicker(frame: frame)
-                tickers[board.station] = ticker
-                unused[board.station] = nil
-                if ticker.superview == nil { addSubview(ticker) }
-                if ticker.frame != frame { ticker.frame = frame }
-                ticker.show(.init(alerts: board.alerts, size: frame.size, unit: unit, theme: theme, scale: scale, reduceMotion: reduceMotion)) {
-                    alertText($0, unit: unit)
-                }
+        for (board, frame) in alertLines() {
+            let ticker = tickers[board.station] ?? AlertTicker(frame: frame)
+            tickers[board.station] = ticker
+            unused[board.station] = nil
+            if ticker.superview == nil { addSubview(ticker) }
+            if ticker.frame != frame { ticker.frame = frame }
+            ticker.show(.init(alerts: board.alerts, size: frame.size, unit: unit, theme: theme, scale: scale, reduceMotion: reduceMotion)) {
+                alertText($0, unit: unit)
             }
         }
         for (station, ticker) in unused {
@@ -254,18 +219,10 @@ final class NextTrainsView: NSView {
             }
             y += unit * NextTrainsView.nameRow
             // Service alerts for this station's lines, under its name.
-            switch shownStyle(board, alertStyle, unit: unit, width: bounds.width) {
-            case .written:
-                for alert in board.alerts {
-                    y += drawAlert(alert, lines: alertLineCount(alert, unit: unit, width: bounds.width), at: y, unit: unit, pad: pad)
-                }
-                y += unit * NextTrainsView.alertGap
-            case .moving:
+            if hasAlertLine(board) {
                 // Only the warning sign (and the patch behind the line): the text is an AlertTicker on top.
-                y += drawAlert(drawsMovingText ? board.alerts.joined(separator: "   •   ") : nil, lines: 1, at: y, unit: unit, pad: pad)
-                y += unit * NextTrainsView.alertGap
-            case .hidden:
-                break
+                drawAlertLine(drawsMovingText ? board.alerts.joined(separator: "   •   ") : nil, at: y, unit: unit, pad: pad)
+                y += unit * (NextTrainsView.alertLine + NextTrainsView.alertGap)
             }
             // Two columns: north-bound and south-bound, each with exactly `perDirection` rows.
             for (column, (label, arrivals)) in [(board.northLabel, board.north), (board.southLabel, board.south)].enumerated() {
@@ -344,18 +301,9 @@ final class NextTrainsView: NSView {
         return out
     }
 
-    /// Lines an alert takes at this width when it's written out.
-    private func alertLineCount(_ alert: String, unit: CGFloat, width: CGFloat) -> Int {
-        let available = width - 2 * unit - unit * NextTrainsView.alertIndent
-        let height = alertText(alert, unit: unit).boundingRect(with: CGSize(width: available, height: .greatestFiniteMagnitude),
-                                                               options: [.usesLineFragmentOrigin]).height
-        return max(Int((height / (unit * NextTrainsView.alertLine)).rounded(.up)), 1)
-    }
-
-    /// Draws one alert under a station's name: a small warning sign, then the text over this many lines (nil: just the sign,
-    /// beside a line of moving text). Returns the height it took.
-    private func drawAlert(_ alert: String?, lines: Int, at y: CGFloat, unit: CGFloat, pad: CGFloat) -> CGFloat {
-        let height = CGFloat(lines) * unit * NextTrainsView.alertLine
+    /// Draws what stays still of a station's alert line: a small warning sign, and for a snapshot the start of the text.
+    private func drawAlertLine(_ alert: String?, at y: CGFloat, unit: CGFloat, pad: CGFloat) {
+        let height = unit * NextTrainsView.alertLine
         let left = pad + unit * NextTrainsView.alertIndent
         let available = bounds.width - pad - left
         backdrop(CGRect(x: pad, y: y + unit * 0.1, width: bounds.width - 2 * pad, height: height - unit * 0.2), unit: unit)
@@ -375,7 +323,6 @@ final class NextTrainsView: NSView {
             alertText(alert, unit: unit).draw(with: CGRect(x: left, y: y, width: available, height: height),
                                               options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
-        return height
     }
 
     // ---- Drawing helpers ----

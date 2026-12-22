@@ -40,7 +40,7 @@ The project uses Xcode's folder-synced groups, so a file added to one of these f
 | `Schedule.swift` | The MTA timetable (`schedule.json`): the trains that should be running now, described like live trips, for lines without live data; `Trip.identity`, the trip code a live train and its scheduled twin share |
 | `Polyline.swift` | Geometry along a track line |
 | `NextTrains.swift` | The next-train board: arrivals per home station, uptown and downtown, and the service alerts for its lines |
-| `AlertTicker.swift` | One line of moving text on the board: a station's service alerts where there's no room to write them out |
+| `AlertTicker.swift` | One line of moving text on the board: all of a station's service alerts |
 | `ServiceAlerts.swift` | The MTA's service alerts (`ServiceAlert`): which routes and stations each is about, when it applies, its main message, and which ones a home station's board lists |
 | `StationPicker.swift` | The home-station picker: your stations (reorder, remove), search, browse by line, stations by borough (preview app only: a screensaver cannot be clicked) |
 | `RouteSymbols.swift` | Route symbols (colored circles, diamonds for express variants), shared by the picker, the next-train board and the waiting trains' bullets |

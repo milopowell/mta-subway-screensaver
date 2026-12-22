@@ -1,15 +1,16 @@
 #!/bin/zsh
-# The motion check: one command that runs every test of how the trains move and compares the results with the last
-# saved ones, so a change can't quietly make the motion worse.
+# The full check: one command that runs every test of the map's drawing and of how the trains move, and compares the results
+# with the last saved ones, so a change can't quietly make either worse.
 #
 #   zsh tools/check.sh            run the checks; fails if any count of problems went up
 #   zsh tools/check.sh --update   run them and save the results as the new reference (after checking a change is good)
 #
 # What it runs (the preview app, built in Release first), several at a time:
-#   1. for every line: the line runs (--line-runs: one train along every stop pattern, each move checked), where each
+#   1. the map itself, dark and light, against the MTA's own PDF (--drawing-audit: every line in place, whole, and its color);
+#   2. for every line: the line runs (--line-runs: one train along every stop pattern, each move checked), where each
 #      train stands (--station-audit), its path against the finished map picture, dark and light (--pixel-audit), and the
 #      dots as Core Animation really draws them across every crossing (--film-audit);
-#   2. for each recording in data/recordings/ (made with tools/record_feeds.sh): the recording replayed through the
+#   3. for each recording in data/recordings/ (made with tools/record_feeds.sh): the recording replayed through the
 #      app's motion (--replay), and through the time-lapse (--replay --time-lapse), each move checked.
 # Results go in data/check/latest/ (the counts as JSON, the reports as text); the reference is data/check/reference/.
 # Both stay out of the repository, like the recordings and the map: they depend on the MTA's data.
@@ -34,14 +35,16 @@ print -P "%B==> Building the preview app%b"
     build -quiet) >$latest/build.log 2>&1 || { tail -15 $latest/build.log >&2; fail "the build failed (all of it is in $latest/build.log)."; }
 app=swift/build/DerivedData/Build/Products/Release/SubwayPreview.app/Contents/MacOS/SubwayPreview
 
-# ---- 2 and 3. The checks, side by side ----
+# ---- 2. The checks, side by side ----
 names=()
 start() {  # start <name> <options…>: runs the app with them in the background, its report in <name>.txt, counts in <name>.json
     local name=$1; shift
     names+=($name)
     $app "$@" --json $latest/$name.json >$latest/$name.txt 2>&1 &
 }
-print -P "%B==> Every line: runs, stations, crossings on the map (dark and light) and as drawn%b"
+print -P "%B==> The map against the MTA's, and every line: runs, stations, crossings on the map (dark and light) and as drawn%b"
+start drawing-dark --drawing-audit data/subway_diagram.pdf
+start drawing-light --drawing-audit data/subway_diagram.pdf --light
 start line-runs --line-runs
 start stations --station-audit
 start map-dark --pixel-audit
@@ -62,7 +65,7 @@ for name in $names; do
     [[ -s $latest/$name.json ]] || fail "$name stopped before it finished (see $latest/$name.txt)."
 done
 
-# ---- 4. Compare with the reference ----
+# ---- 3. Compare with the reference ----
 if $update; then
     cp $latest/*.json $reference/
     print -P "\n%BSaved%b these results as the reference ($reference)."
@@ -80,8 +83,8 @@ for now_file in sorted(latest.glob("*.json")):
     saved = json.loads(saved_file.read_text()) if saved_file.exists() else None
     print(f"\n{now_file.stem}" + ("" if saved else "  (new: no reference yet)"))
     for kind, count in sorted(now.items()):
-        # Glides and runs are how much was checked, not problems.
-        if kind in ("glides", "runs", "stops"):
+        # Glides, runs and the like are how much was checked, not problems.
+        if kind in ("glides", "runs", "stops", "line pixels"):
             print(f"  {kind:28} {count}")
             continue
         before = saved.get(kind) if saved else None
