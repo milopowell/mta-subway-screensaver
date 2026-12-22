@@ -32,6 +32,8 @@ enum TrainCommand {
 ///   The extra time is spent waiting at the station, so arrival times still match the predictions.
 /// * **Arriving.** When a hop's animation ends, the train is stopped at that station.
 /// * **Ahead of the predictions** (we arrived before the data says the train does): it simply waits longer.
+/// * **Held** (the feed reports the train still on its way to a station, or at one, after its predicted time): it waits
+///   at that station until a report says it has moved on, whatever the old predictions say.
 /// * **Behind** (fresh data says the train is further along): it leaves at once and travels the next hop
 ///   faster (up to `catchUpSpeed`), one hop at a time, until it has caught up. It never jumps or reverses.
 /// * **Lost** (the data puts the train somewhere unconnected, e.g. after a reroute): it fades to the new spot.
@@ -54,10 +56,19 @@ final class MotionPlanner {
     /// Longest a hop's glide may be: a hop drawn long on the map (96 St to 110 St on the 2 and 3, around Central
     /// Park) glides faster instead of crawling for minutes; it still arrives on time.
     var maxTravelSeconds: Double = 40
-    /// A train missing from the data keeps its dot this long (a little over one download) before it fades out: the MTA
-    /// sometimes leaves a train out of one download, and removing it at once made the dot start again from the station
-    /// the next download gave, behind where it already was (a G held at 4 Av-9 St, its dot already at 7 Av).
-    var goneAfter: Double = 35
+    /// A train missing from the data keeps its dot this long (a little over two downloads) before it fades out: the MTA
+    /// sometimes leaves a train out of one download or two, and removing it at once made the dot start again from the
+    /// station the next download gave, behind where it already was (a G held at 4 Av-9 St, its dot already at 7 Av; a 3 at
+    /// Rockaway Av, missing for a minute). A train that has finished its run stands at its last station meanwhile.
+    var goneAfter: Double = 65
+    /// How overdue at its next station a train must be, in the feed's own report, to count as held (see `held`), and how
+    /// long a report holds it: three downloads.
+    var holdMargin: Double = 15
+    var holdFor: Double = 90
+    /// A train's times count as frozen when they've been the same this long, and it may be held this long before it's taken
+    /// for a leftover in the feed (see `heldLong`).
+    var frozenAfter: Double = 55
+    var heldAtMost: Double = 1800
 
     /// Counters, for checking behavior (e.g. from the preview app's --plan-report).
     struct Stats { var travels = 0, catchUps = 0, teleports = 0, waitsAhead = 0, teleportReasons: [String: Int] = [:] }
@@ -102,6 +113,8 @@ final class MotionPlanner {
     private(set) var keyOfTrip: [String: String] = [:]
     /// The way the train being planned is going ("N" or "S").
     private var direction: Character?
+    /// Each train's last stop's time, and since which report it has been that (see `heldLong`).
+    private var lastTimes: [String: (time: Double, since: Double)] = [:]
     /// Trains missing from the data, and since when (see `goneAfter`).
     private var missingSince: [String: Double] = [:]
     /// Where the data has been asking a standing train to move, and since when (see `settleSeconds`).
@@ -137,6 +150,9 @@ final class MotionPlanner {
         let keys = tripKeys.keys(for: trips, now: now)
         if tripKeys.changed { keyOfTrip = Dictionary(zip(trips.map(\.tripID), keys), uniquingKeysWith: { a, _ in a }) }
         for (listed, key) in zip(trips, keys) {
+            // A train held so long that its times look stale: they're brought up to its latest report (heldLong).
+            let overdue = heldLong(listed, key, now: now)
+            let listed = overdue.map { listed.delayed(by: $0) } ?? listed
             // Only the stops that are stations on the map, without passed ones at the front (Locator.onMap).
             let trip = locator.onMap(listed, now: now)
             // The way it's going ("N" or "S", from its platforms), for catching up on a pattern going the same way.
@@ -159,7 +175,7 @@ final class MotionPlanner {
                 commands += glide  // standing at the end of its run (or with nothing ahead), its dot a few stops short
                 continue
             }
-            guard let legs = timeline else {
+            guard let legs = timeline.map({ held(trip, legs: $0, now: now, surely: overdue != nil) }) else {
                 // Parked, or no timeline: stand where the notebook places it (a move waits for its turn), once any glide
                 // is over (never interrupt a hop).
                 if case .traveling(_, let start, let duration, _)? = phases[key], now < start + duration { continue }
@@ -167,6 +183,12 @@ final class MotionPlanner {
                 // lags behind: a C at Euclid Av, reported back at Broadway Junction): it stays.
                 if case .stopped(let station?, _, _, _, _)? = phases[key],
                    trip.upcoming.contains(where: { locator.stationOf($0.stop) == station }) { continue }
+                // Between two stations with nothing to say which way it goes on (a 1 told to run from 14 St to 168 St, reported
+                // on its way to 18 St): it waits at its station. The notebook's estimate moves on a little every second, and
+                // following it, the dot crept along in tiny steps and was then pulled back to set off properly.
+                if base.kind == .moving, case .stopped(let station?, _, _, _, _)? = phases[key], let stop = trip.vehicleStop,
+                   let before = locator.previousStop(route: trip.routeID, stop: stop, upcoming: trip.upcoming.map(\.stop)),
+                   station == locator.stationOf(before) || station == locator.stationOf(stop) { continue }
                 let look: TrainLook = base.kind == .parked ? .parked : .stopped
                 why = base.kind == .parked ? "parked: \(base.how)" : "no timeline: \(base.how)"
                 // Asked to stand where it already stands: it keeps its station, so it can still glide on from there
@@ -220,6 +242,7 @@ final class MotionPlanner {
         for key in phases.keys where !seen.contains(key) && now - missingSince[key]! >= goneAfter
             && correctionDue(key, "gone", now: now) {
             missingSince[key] = nil
+            lastTimes[key] = nil
             standTrace?(key, "gone: not in the data, or not placed", "\(phases[key].map { "\($0)" } ?? "-")".prefix(80).description)
             phases[key] = nil
             pendingCorrections[key] = nil
@@ -227,6 +250,61 @@ final class MotionPlanner {
             commands.append(.remove(key: key))
         }
         return commands
+    }
+
+    /// The timeline of a train the feed reports held: still on its way to a station it should have reached by then, or
+    /// still standing at one it should have left. The feed stops updating a held train's times, so by the times alone its
+    /// dot rode on without it, a station or more, and had to go back when the train moved again (the 1, 2 and 3 trains on
+    /// December 22, held for minutes around Chambers St). Instead everything from that station on is put off until a report
+    /// says the train has left: the dot goes as far as the station and waits there. For trains on time it changes nothing,
+    /// and a report older than `holdFor` seconds (the downloads have stopped) no longer holds anything.
+    /// (`surely`: known to be held, from `heldLong`.)
+    private func held(_ trip: Trip, legs: [Locator.Leg], now: Double, surely: Bool) -> [Locator.Leg] {
+        guard let reported = trip.reported, now - reported < holdFor, let status = trip.status,
+              let stop = trip.vehicleStop.flatMap({ $0.isEmpty ? nil : $0 }) ?? trip.upcoming.first?.stop,
+              let station = locator.stationOf(stop), let i = legs.firstIndex(where: { $0.from == station }) else { return legs }
+        // Late by the feed's own clock, at the time of the report.
+        if surely {
+            // (nothing more to check)
+        } else if status == "STOPPED_AT" {
+            guard reported > legs[i].arrive - travelTime(legs[i]) else { return legs }
+        } else {
+            guard let due = trip.upcoming.first(where: { $0.stop == stop })?.time, reported > due + holdMargin else { return legs }
+        }
+        // Put off so that it leaves the station a moment from now, every time it's asked.
+        let wait = now + travelTime(legs[i]) + 1 - legs[i].arrive
+        guard wait > 0 else { return legs }
+        return legs.enumerated().map { k, leg in
+            k < i ? leg : Locator.Leg(route: leg.route, from: leg.from, to: leg.to, depart: leg.depart + wait, arrive: leg.arrive + wait, line: leg.line)
+        }
+    }
+
+    /// For a train on the map that has been held longer than the stale limit (5 minutes): how many seconds to put its times
+    /// off by, so that it's due at its station at the time of its latest report. Nil for every other train.
+    ///
+    /// The notebook's rule takes a train whose next stop is that old for a leftover of a finished run and hides it, and
+    /// `Locator.onMap` drops the old stop when a later one is still to come. Both are right for a train the feed has
+    /// forgotten or whose vehicle report is stuck while its times move on (a 6 "at 14 St-Union Sq" for minutes), but a train
+    /// held at a station came out as gone, or its dot ran on to the end of the line. What tells them apart: a held train's
+    /// times are frozen, the same in every report, and its dot is already about there.
+    /// After `heldAtMost` seconds it's a leftover after all.
+    private func heldLong(_ trip: Trip, _ key: String, now: Double) -> Double? {
+        guard phases[key] != nil, let reported = trip.reported, let last = trip.upcoming.last else { return nil }
+        // Since when its last stop's time hasn't changed, by the reports' own clock.
+        if lastTimes[key]?.time != last.time { lastTimes[key] = (last.time, reported) }
+        guard let frozen = lastTimes[key], reported - frozen.since >= frozenAfter, now - reported < holdFor, trip.status != nil,
+              let stop = trip.vehicleStop, let i = trip.upcoming.firstIndex(where: { $0.stop == stop }), i < trip.upcoming.count - 1,
+              reported - trip.upcoming[i].time > locator.staleAfter - holdFor, reported - trip.upcoming[i].time < heldAtMost
+        else { return nil }
+        // Its dot is at that station or going there, or a few stops past it (it left before the first report of the delay).
+        let dot: String?
+        switch phases[key] {
+        case .stopped(let at, _, _, _, _)?: dot = at
+        case .traveling(let leg, _, _, _)?: dot = leg.to
+        case nil: dot = nil
+        }
+        guard let dot, trip.upcoming[i...].prefix(4).contains(where: { locator.stationOf($0.stop) == dot }) else { return nil }
+        return reported - trip.upcoming[i].time - 1
     }
 
     /// The state machine for one train with a timeline (see the class description).
@@ -316,6 +394,16 @@ final class MotionPlanner {
                 let duration = min(max(current.arrive - now, Double(rest.length) / catchUpSpeed, minTravelSeconds / 2), maxTravelSeconds)
                 return travel(key, leg: leg, path: rest.points, duration: duration, now: now)
             }
+            // The same on a neighboring track: rerouted onto another line, it stands part-way beside its hop (a 3 running
+            // local on the 1's track, its dot at 86 St, when the feed drops 86 St and its hop becomes 72 St to 96 St). It
+            // carries on along the track it's on.
+            if let station, on.distance < 30, on.along > 2, on.along < current.line.length - 2,
+               let onward = reroutedLeg(from: station, past: current) {
+                pendingCorrections[key] = nil
+                guard now >= departAt else { return [] }  // waits here, ahead
+                let duration = min(max(current.arrive - now, Double(onward.line.length) / catchUpSpeed, minTravelSeconds / 2), maxTravelSeconds)
+                return travel(key, leg: onward, path: onward.line.points, duration: duration, now: now)
+            }
             // Fresh data says the train is further along or somewhere else: correct it, but only when this train's
             // turn comes (meanwhile it waits where it is).
             guard correctionDue(key, "from \(station ?? "parked") toward \(current.from)", now: now) else { return [] }
@@ -363,14 +451,25 @@ final class MotionPlanner {
 
     /// For a rerouted train (its hop isn't on its route's patterns): the hop from `station` to the start of `current`
     /// along the track between them (Locator.hopLine falls back to the line its route borrows), when there is one, it's
-    /// short (a station or two), and it leads on the way the train is going (so never back the way it came).
+    /// no longer than an express hop or a river crossing (a 2 on the 4/5's track from Borough Hall to Bowling Green, 195 map
+    /// units), and it leads on the way the train is going (so never back the way it came).
     private func reroutedCatchUp(from station: String, toward current: Locator.Leg) -> Locator.Leg? {
         let (line, followed) = locator.hopLine(route: current.route, from: station, to: current.from)
-        guard followed, line.length > 0, line.length < 150, let a = line.points.first, let b = line.points.last,
+        guard followed, line.length > 0, line.length < 220, let a = line.points.first, let b = line.points.last,
               let c = current.line.points.last else { return nil }
         // Same way on: from the station to the hop's start, then on to its end.
         guard (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) > 0 else { return nil }
         return Locator.Leg(route: current.route, from: station, to: current.from, depart: current.depart, arrive: current.depart, line: line)
+    }
+
+    /// For a rerouted train standing at a station beside its hop: the rest of the way, from there to the hop's end, along the
+    /// track between those two stations. Nil if there's none, or it isn't a shorter way in the same direction.
+    private func reroutedLeg(from station: String, past current: Locator.Leg) -> Locator.Leg? {
+        let (line, followed) = locator.hopLine(route: current.route, from: station, to: current.to)
+        guard followed, line.length > 0, line.length < current.line.length, let a = line.points.first, let b = line.points.last,
+              let c = current.line.points.first, let d = current.line.points.last,
+              (b.x - a.x) * (d.x - c.x) + (b.y - a.y) * (d.y - c.y) > 0 else { return nil }
+        return Locator.Leg(route: current.route, from: station, to: current.to, depart: current.depart, arrive: current.arrive, line: line)
     }
 
     private func stationPoint(_ leg: Locator.Leg, at station: String) -> CGPoint {
@@ -462,10 +561,11 @@ final class MotionPlanner {
         // circle, and the dot stands at the circle before and after the glide (otherwise it would snap).
         var path = path
         // From where the dot stands: a rerouted train's stand point can be worked out from two different circles (the
-        // one for the hop it arrived on, the one for the hop it leaves on), a few map units apart.
+        // one for the hop it arrived on, the one for the hop it leaves on), up to a few tracks apart (a 5 at Times Sq-42 St,
+        // 18 map units).
         if case .stopped(_, let point, _, _, _)? = phases[key], let first = path.first {
             let gap = hypot(first.x - point.x, first.y - point.y)
-            if gap > 0.5, gap < 15 { path.insert(point, at: 0) }
+            if gap > 0.5, gap < 25 { path.insert(point, at: 0) }
         }
         if leg.from != leg.to {
             let start = stationPoint(leg, at: leg.from), end = stationPoint(leg, at: leg.to)
@@ -486,7 +586,7 @@ final class MotionPlanner {
 
     /// Forgets every train (e.g. when the time-lapse takes over), returning commands that fade their dots out.
     func reset() -> [TrainCommand] {
-        defer { phases = [:]; standingMoves = [:]; missingSince = [:] }
+        defer { phases = [:]; standingMoves = [:]; missingSince = [:]; lastTimes = [:] }
         return phases.keys.map { .remove(key: $0) }
     }
 

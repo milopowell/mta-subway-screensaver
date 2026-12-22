@@ -19,6 +19,7 @@ final class LineRunCheck {
         case straight = "straight line"  // a glide that doesn't follow the drawn track
         case offTrack = "off the track"  // a glide away from every drawn line (on its own line or the one it shares)
         case longWay = "long way round"  // a glide much longer than the distance between the two stations
+        case ridesBack = "rides back over its track"  // a glide back along the hop just made (stations matched out of order)
         case doublesBack = "doubles back"  // a glide that turns back on itself
         case hiddenOnTop = "hidden on top"  // hidden though the map draws no line over it there
         case shownUnder = "shown under a line"  // drawn on top of a line the map draws over it
@@ -194,6 +195,14 @@ final class LineRunCheck {
                 add(.longWay, g.from, g.to, at: start, String(format: "%.0f units for %.0f apart", g.length, direct))
             }
         }
+        // Onward: not back over the hop just made. The next stops of a pattern lie further along; a glide that starts back
+        // along the last one means two stations stand at each other's place on the map.
+        if glides.count > 1, g.length > 6 {
+            let last = Polyline(glides[glides.count - 2].path), next = Polyline(path)
+            if last.length > 6, [2, 4, 6].allSatisfy({ last.nearest(to: next.point(at: CGFloat($0))).distance < 0.8 }) {
+                add(.ridesBack, g.from, g.to, at: start, "starts back along the hop to \(name(g.from))")
+            }
+        }
         if let turn = LineRunCheck.turnBack(path) {
             add(.doublesBack, g.from, g.to, at: turn, "turns back on itself")
         }
@@ -264,6 +273,31 @@ enum LineRunner {
         let check: LineRunCheck
     }
 
+    /// Runs every one of `patterns` (see `run`), several at a time: each worker has its own Locator, since a Locator keeps
+    /// caches. The results come back in the patterns' order.
+    static func runAll(_ patterns: [SubwayNetwork.Pattern], network: SubwayNetwork) -> [Run] {
+        let workers = max(ProcessInfo.processInfo.activeProcessorCount / 2, 1)  // half the cores: the Mac stays usable
+        var results = [Run?](repeating: nil, count: patterns.count)
+        let lock = NSLock()
+        var next = 0
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in
+            let locator = Locator(network: network)
+            while true {
+                // The next pattern nobody has taken.
+                lock.lock()
+                let i = next
+                next += 1
+                lock.unlock()
+                guard i < patterns.count else { return }
+                let run = LineRunner.run(patterns[i], network: network, locator: locator)
+                lock.lock()
+                results[i] = run
+                lock.unlock()
+            }
+        }
+        return results.compactMap { $0 }
+    }
+
     /// Runs a train along `pattern` from its first station to its last, as scheduled, with a pretend download every
     /// 30 s (like the live feed) and the planner deciding once a second, and returns the check.
     static func run(_ pattern: SubwayNetwork.Pattern, network: SubwayNetwork, locator: Locator) -> Run? {
@@ -275,9 +309,10 @@ enum LineRunner {
         planner.glideLog = []
         let check = LineRunCheck(route: pattern.route, stations: train.stations, key: "sandbox|T\(train.id)",
                                  leavesAt: train.departures[train.departures.count - 1], locator: locator)
-        // Simulated clock: a download every 30 s, the planner every second, until the train has left (plus a margin).
+        // Simulated clock: a download every 30 s, the planner every second, until the train has left: gone from the next
+        // download after its run, and its dot from the map once it has been missing for the planner's `goneAfter`.
         var trips: [Trip] = [], t = start
-        let end = train.departures[train.departures.count - 1] + 60
+        let end = train.departures[train.departures.count - 1] + 30 + planner.goneAfter + 5
         while t <= end {
             if Int(t - start) % 30 == 0 { trips = feed.snapshot(now: t) }
             _ = check.step(planner, trips: trips, now: t)

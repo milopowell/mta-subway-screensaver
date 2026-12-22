@@ -32,6 +32,8 @@ enum FeedClient {
                 vehicles[entity.vehicle.trip.tripID] = entity.vehicle
             }
         }
+        // When the feed made this report (a few seconds before the download).
+        let reported = message.header.timestamp > 0 ? Double(message.header.timestamp) : nil
         return updates.map { id, update in
             let vehicle = vehicles[id]
             let upcoming = update.stopTimeUpdate.map { stu in
@@ -42,7 +44,7 @@ enum FeedClient {
             }
             return Trip(feed: feed, tripID: id, routeID: update.trip.routeID,
                         status: vehicle.map { statusName($0.currentStatus) },
-                        vehicleStop: vehicle?.stopID, upcoming: upcoming)
+                        vehicleStop: vehicle?.stopID, upcoming: upcoming, reported: reported)
         }
     }
 

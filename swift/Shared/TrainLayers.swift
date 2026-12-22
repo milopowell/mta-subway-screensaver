@@ -14,7 +14,8 @@ import QuartzCore
 ///   that has just finished its run, whose next trip isn't known yet, gets no point). On a small map, a smaller,
 ///   darker dot.
 ///
-/// Changing between them (size and color) is animated over `morphSeconds`, so nothing pops. A hop is a
+/// Changing between them is animated over `morphSeconds`, so nothing pops: a dot changes size and color, and a bullet
+/// and a dot fade into each other in place, each at its own size (`crossFade`). A hop is a
 /// single Core Animation glide along the track (`.travel` commands): the dot moves continuously, speeding
 /// up out of the station and slowing into the next.
 final class TrainLayers {
@@ -117,10 +118,12 @@ final class TrainLayers {
             switch command {
             case .place(let key, let point, let look, let route, let heading):
                 let target = toView(point)
+                var isNew = layers[key] == nil  // fading in: nothing to change from
                 var layer = layers[key] ?? makeLayer(key, at: target, look: look)
                 let now = layer.presentation()?.position ?? layer.position  // where the dot is on screen
                 if animated, distance(now, target) > TrainLayers.fadeDistance {
                     layer = replace(key, at: target, look: look)  // far: fade out here and in there
+                    isNew = true
                 }
                 let slide = animated && distance(now, target) > 0.5 && distance(now, target) <= TrainLayers.fadeDistance
                 layer.removeAnimation(forKey: "travel")
@@ -145,19 +148,21 @@ final class TrainLayers {
                     headings[key] = step
                     looks[key] = nil  // re-apply the look: bullet or dot
                 }
-                setLook(look, key: key, on: layer, animated: animated)
+                setLook(look, key: key, on: layer, animated: animated, isNew: isNew)
 
             case .travel(let key, let path, let duration):
                 guard let first = path.first else { continue }
                 let points = path.map(toView)
+                var isNew = layers[key] == nil
                 var layer = layers[key] ?? makeLayer(key, at: toView(first), look: .moving)
                 let now = layer.presentation()?.position ?? layer.position
                 if animated, distance(now, points[0]) > TrainLayers.fadeDistance {
                     layer = replace(key, at: points[0], look: .moving)  // far from the glide's start: fade across
+                    isNew = true
                 }
                 bullets[key] = nil
                 headings[key] = nil
-                setLook(.moving, key: key, on: layer, animated: animated)
+                setLook(.moving, key: key, on: layer, animated: animated, isNew: isNew)
                 let start = layer.presentation()?.position ?? layer.position
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -250,7 +255,7 @@ final class TrainLayers {
 
     /// Removes every marker at once (before re-creating them, e.g. after a resize).
     func removeAll() {
-        for layer in layers.values { layer.removeFromSuperlayer() }
+        for layer in container.sublayers ?? [] { layer.removeFromSuperlayer() }  // the dots, and any copy still fading out
         layers.removeAll()
         looks.removeAll()
         bullets.removeAll()
@@ -325,22 +330,42 @@ final class TrainLayers {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
         let ring = max(d * 0.08, 1)
         let center = CGPoint(x: side / 2, y: side / 2)
+        // On the light map, a thin gray outline round ring and point: white on the pale striped track (the Z's, the 6 and 7
+        // express's), they couldn't be seen.
+        let outline = theme.isLight ? max(d * 0.04, 0.4) : 0
+        let outlineColor = NSColor(white: 0.35, alpha: 1)
+        var point: NSBezierPath?
         if let heading {
             // The point: a white triangle from the tip to where its sides touch the ring, so ring and point make one
             // smooth teardrop.
             let a = CGFloat(heading) * TrainLayers.headingStep
-            let r = (d - ring * 0.3) / 2, tip = d * TrainLayers.pointReach, spread = acos(r / tip)
+            let r = (d - ring * 0.3) / 2, tip = d * TrainLayers.pointReach - outline, spread = acos(r / tip)
+            // Its sides start on the bullet's edge: a circle's, or for an express variant the diamond's (its corners are 1.15
+            // radii out, as RouteSymbolsView draws it), so the point grows out of it instead of floating beside it.
+            func edge(_ angle: CGFloat) -> CGFloat {
+                route.count == 2 && route.hasSuffix("X") ? r * 1.15 / (abs(cos(angle)) + abs(sin(angle))) : r
+            }
             func at(_ angle: CGFloat, _ distance: CGFloat) -> CGPoint {
                 CGPoint(x: center.x + cos(angle) * distance, y: center.y + sin(angle) * distance)
             }
-            let point = NSBezierPath()
-            point.move(to: at(a, tip))
-            point.line(to: at(a + spread, r))
-            point.line(to: at(a - spread, r))
-            point.close()
-            NSColor.white.setFill()
-            point.fill()
+            let path = NSBezierPath()
+            path.move(to: at(a, tip))
+            path.line(to: at(a + spread, edge(a + spread)))
+            path.line(to: center)
+            path.line(to: at(a - spread, edge(a - spread)))
+            path.close()
+            point = path
         }
+        if outline > 0 {
+            // Both shapes a little larger in gray, under the white ones.
+            outlineColor.set()
+            point?.lineWidth = outline * 2
+            point?.lineJoinStyle = .round
+            point?.stroke()
+            RouteSymbolsView.draw(route, center: center, diameter: d - ring * 0.3 + outline * 2, colors: [route: (outlineColor, outlineColor)])
+        }
+        NSColor.white.setFill()
+        point?.fill()
         // The white ring: the bullet drawn a ring-width larger in white first (a circle, or a diamond for 6X, 7X, FX).
         RouteSymbolsView.draw(route, center: center, diameter: d - ring * 0.3, colors: [route: (.white, .white)])
         RouteSymbolsView.draw(route, center: center, diameter: d - ring * 2, colors: routeColors)
@@ -351,13 +376,18 @@ final class TrainLayers {
     }
 
 
-    /// Moving / stopped / parked: size and color change together over `morphSeconds`.
-    private func setLook(_ look: TrainLook, key: String, on layer: CALayer, animated: Bool) {
+    /// Moving / stopped / parked: size and color change together over `morphSeconds`; between a dot and a bullet, one fades
+    /// into the other (`crossFade`). `isNew`: a dot just made, which fades in as a whole.
+    private func setLook(_ look: TrainLook, key: String, on layer: CALayer, animated: Bool, isNew: Bool = false) {
         let color = fill(look, key: key)
         if looks[key] == look, layer.backgroundColor == color { return }
         looks[key] = look
         CATransaction.begin()
-        let morph = animated && !simple
+        var morph = animated && !simple
+        if morph, !isNew, (layer.contents != nil) != (bulletImage(key: key, look: look) != nil) {
+            crossFade(from: layer)
+            morph = false  // the layer takes its new look at once, fading in
+        }
         CATransaction.setAnimationDuration(morph ? morphSeconds : 0)
         if !morph { CATransaction.setDisableActions(true) }
         size(layer, look, key: key)
@@ -368,6 +398,47 @@ final class TrainLayers {
         layer.zPosition = look == .moving ? 2 : (look == .stopped ? 1 : 0)  // moving trains on top
         CATransaction.commit()
         breathe(layer, breathes(key))
+    }
+
+    /// From a dot to a bullet, or back: a copy of the train as it looks now fades out where it is, while the train's own
+    /// layer, given its new look at its full size at once, fades in on top. (Stretching the one layer from the one into the
+    /// other made the bullet vanish in a frame, the glow jump aside, and the mask cut a leaving dot in the wrong place.)
+    private func crossFade(from layer: CALayer) {
+        let now = layer.presentation() ?? layer, old = CALayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        old.bounds = layer.bounds
+        old.position = now.position
+        old.contents = layer.contents
+        old.contentsScale = layer.contentsScale
+        old.backgroundColor = layer.backgroundColor
+        old.cornerRadius = layer.cornerRadius
+        old.borderColor = layer.borderColor
+        old.borderWidth = layer.borderWidth
+        old.shadowColor = layer.shadowColor
+        old.shadowOffset = layer.shadowOffset
+        old.shadowOpacity = layer.shadowOpacity
+        old.shadowRadius = layer.shadowRadius
+        old.shadowPath = layer.shadowPath
+        old.zPosition = layer.zPosition
+        old.opacity = 0  // where it ends up
+        container.insertSublayer(old, below: layer)
+        CATransaction.commit()
+        // Out and in together; the copy is removed when it's gone.
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { old.removeFromSuperlayer() }
+        let out = CABasicAnimation(keyPath: "opacity")
+        out.fromValue = now.opacity  // from wherever a breath had it
+        out.toValue = 0
+        out.duration = morphSeconds
+        old.add(out, forKey: "crossfade")
+        let into = CABasicAnimation(keyPath: "opacity")
+        into.fromValue = 0
+        into.toValue = 1
+        into.duration = morphSeconds
+        into.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(into, forKey: "crossfade")
+        CATransaction.commit()
     }
 
     // ---- Breathing ----

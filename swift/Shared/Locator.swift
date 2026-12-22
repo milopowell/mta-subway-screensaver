@@ -12,6 +12,15 @@ struct Trip {
     let vehicleStop: String?
     /// The stops still ahead, in order.
     let upcoming: [StopTime]
+    /// When the feed made this report (unix time, the MTA's clock); nil for a trip that doesn't come from the live feeds.
+    var reported: Double? = nil
+
+    /// The same trip with every time put off by `seconds`.
+    func delayed(by seconds: Double) -> Trip {
+        Trip(feed: feed, tripID: tripID, routeID: routeID, status: status, vehicleStop: vehicleStop,
+             upcoming: upcoming.map { StopTime(stop: $0.stop, time: $0.time + seconds, departure: $0.departure.map { $0 + seconds }) },
+             reported: reported)
+    }
 }
 
 /// One upcoming stop of a trip, as predicted by the live feed.
@@ -522,13 +531,18 @@ final class Locator {
         /// The run touches the start or end of the path, where the train is still leaving or reaching its station's
         /// circle (which sits a little off the line): there "own line missing" says nothing.
         let atStation: Bool
+        /// The path goes well inside the line's band (its center within the band less 1.5 map units), not just along
+        /// its edge.
+        let deep: Bool
         let color: String
         let at: CGPoint
 
-        /// The train passes under this line: it crosses it, or its own line has a gap here (so it can't be on top). A
-        /// line it only runs alongside, on its own line drawn the whole way (the 4 beside the 5's green line in
-        /// Brooklyn), doesn't pass over it.
-        var passesUnder: Bool { crosses || (!ownLineDrawn && !atStation) }
+        /// The train passes under this line: it crosses it, or its own line has a gap here (so it can't be on top) and
+        /// the path goes well inside the line's band. A line it only runs alongside, on its own line drawn the whole
+        /// way (the 4 beside the 5's green line in Brooklyn), doesn't pass over it; nor does one it only brushes where
+        /// its own line is drawn in pieces: at the very edge of a band a dot is partly under it either way, as the
+        /// visibility check (`visibilityCheck`) also judges. (From the classic-map project, where a Q grazed the B/D.)
+        var passesUnder: Bool { crosses || (!ownLineDrawn && !atStation && deep) }
     }
 
     /// Where a glide's path passes under another line (an overpass on the map, such as the A/C/E and B/D/F/M over the
@@ -561,6 +575,9 @@ final class Locator {
         // Points along the path, one per map unit.
         let count = Int(line.length) + 1
         let samples = (0...count).map { line.point(at: CGFloat($0) * line.length / CGFloat(count)) }
+        let ownColor = trackColor(samples)
+        // Where the dot only steps between its circle and the track, at a station: nothing covers it there.
+        let onTrack = trackSpan(line)
         var hits: [OverpassHit] = []
         for s in strokes where s.points.count > 1 && s.box.insetBy(dx: -s.half, dy: -s.half).intersects(box) {
             // Runs of the path inside this line's band (within its half-width, casing included). Testing the band
@@ -575,6 +592,10 @@ final class Locator {
                 while end + 1 < samples.count, near[end + 1].distance < s.half { end += 1 }
                 let mid = (runStart...end).min { near[$0].distance < near[$1].distance }!
                 k = end + 1
+                let alongMid = CGFloat(mid) * line.length / CGFloat(count)
+                if alongMid <= onTrack.lowerBound && onTrack.lowerBound > 0 || alongMid >= onTrack.upperBound && onTrack.upperBound < line.length {
+                    continue
+                }
                 let direction = samples[min(mid + 1, samples.count - 1)] - samples[max(mid - 1, 0)]
                 let segment = near[mid].segment
                 // Following the line (on its center for 8+ map units) rather than crossing it: its own track. A line
@@ -589,6 +610,10 @@ final class Locator {
                         && Locator.runsAlong(o.points, at: at, direction: direction)
                 }.max { $0.order < $1.order }
                 if let own, own.order > s.order { continue }  // drawn later: the train is on top
+                // A junction of its own line, not an overpass: where its own line has a gap, the path meets a line of
+                // its own color, switching from one piece of its line to the next. The map doesn't draw a line over a
+                // line of its own color, so there's nothing to pass under.
+                if own == nil, s.color == ownColor { continue }
                 // Crossing: just before the run and just after it, the path is on opposite sides of the line.
                 func side(_ i: Int) -> CGFloat {
                     let a = s.points[near[i].segment], b = s.points[near[i].segment + 1], p = samples[i]
@@ -600,18 +625,61 @@ final class Locator {
                 let crosses = before < after && side(before) * side(after) < 0
                 hits.append(OverpassHit(band: Locator.band(s.points, from: segment, around: near[mid].point, half: s.half),
                                         crosses: crosses, ownLineDrawn: own != nil,
-                                        atStation: runStart == 0 || end == samples.count - 1, color: s.color, at: at))
+                                        atStation: runStart == 0 || end == samples.count - 1,
+                                        deep: near[mid].distance < s.half - 1.5, color: s.color, at: at))
             }
         }
         return hits
+    }
+
+    /// The color of the track a path runs on: of the lines it runs along near its two ends (its stations), the one it
+    /// runs along most. Nil if it runs along none.
+    private func trackColor(_ samples: [CGPoint]) -> String? {
+        let quarter = max(samples.count / 4, 2)
+        var votes: [String: Int] = [:]
+        for i in samples.indices where i < quarter || i >= samples.count - quarter {
+            let direction = samples[min(i + 1, samples.count - 1)] - samples[max(i - 1, 0)]
+            for o in strokes where o.box.insetBy(dx: -2, dy: -2).contains(samples[i])
+                && Locator.runsAlong(o.points, at: samples[i], direction: direction) {
+                votes[o.color, default: 0] += 1
+            }
+        }
+        return votes.max { $0.value < $1.value }?.key
+    }
+
+    /// The part of a glide on the track (distances along it): all of it, except a step at either end between the station
+    /// circle the dot stands on and the track it takes. A late-night D runs on the R's track in Brooklyn and steps across
+    /// the station's connector to its own circle at Atlantic Av; an E takes the F's line from Kew Gardens. Such a step is
+    /// the path's first or last stretch, up to a sharp corner (over 45°) within 40 map units, running along no line. It
+    /// happens on top of the station, so no line covers the dot there, whatever is drawn behind the connector.
+    func trackSpan(_ line: Polyline) -> ClosedRange<CGFloat> {
+        let points = line.points, last = points.count - 1
+        guard last >= 2 else { return 0...line.length }
+        func corner(_ k: Int) -> Bool {
+            let a = points[k] - points[k - 1], b = points[k + 1] - points[k], lengths = hypot(a.x, a.y) * hypot(b.x, b.y)
+            return lengths > 0 && (a.x * b.x + a.y * b.y) / lengths < 0.7
+        }
+        // No line runs along any part of the stretch.
+        func offLines(_ from: CGFloat, _ to: CGFloat) -> Bool {
+            stride(from: from + 0.5, through: to - 0.5, by: 1).allSatisfy { at in
+                let p = line.point(at: at), direction = line.point(at: min(at + 0.5, to)) - line.point(at: max(at - 0.5, from))
+                return !strokes.contains { $0.box.insetBy(dx: -2, dy: -2).contains(p) && Locator.runsAlong($0.points, at: p, direction: direction) }
+            }
+        }
+        var start: CGFloat = 0, end = line.length
+        if let k = (1..<last).first(where: corner), line.cumulative[k] < 40, offLines(0, line.cumulative[k]) { start = line.cumulative[k] }
+        if let k = (1..<last).last(where: corner), line.length - line.cumulative[k] < 40, line.cumulative[k] > start,
+           offLines(line.cumulative[k], line.length) { end = line.cumulative[k] }
+        return start...end
     }
 
     /// For checking (`--visibility-audit`): walks a glide's path one map unit at a time and says at each point whether
     /// the train should be hidden, judged straight from the map's drawing order, and whether `overpasses` hides it.
     /// Expected: another line is drawn on top here (the point is well inside its band, not just at the edge) and the
     /// track the train is on (any line right under the point, running the same way: its own, or the one a rerouted train
-    /// borrows) is drawn earlier or missing. Points within 6 map units of either end are left out: there the train is
-    /// still at a station's circle, off the line.
+    /// borrows) is drawn earlier or missing (a line of the train's own color where its own is missing is a junction, not an
+    /// overpass). Points within 6 map units of either end are left out, and any step to the track (`trackSpan`): there the
+    /// train is still at a station's circle, off the line.
     func visibilityCheck(route: String, path: [CGPoint]) -> [(point: CGPoint, expected: Bool, actual: Bool)] {
         guard path.count > 1 else { return [] }
         let line = Polyline(path)
@@ -620,15 +688,20 @@ final class Locator {
         let xs = path.map(\.x), ys = path.map(\.y)
         let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!).insetBy(dx: -8, dy: -8)
         let nearby = strokes.filter { $0.box.insetBy(dx: -$0.half, dy: -$0.half).intersects(box) }
+        let count = Int(line.length) + 1
+        let ownColor = trackColor((0...count).map { line.point(at: CGFloat($0) * line.length / CGFloat(count)) })
+        let onTrack = trackSpan(line)
         var out: [(point: CGPoint, expected: Bool, actual: Bool)] = []
-        var along: CGFloat = 6
-        while along <= line.length - 6 {
+        var along: CGFloat = max(6, onTrack.lowerBound)
+        while along <= min(line.length - 6, onTrack.upperBound) {
             let p = line.point(at: along)
             let direction = line.point(at: min(along + 1, line.length)) - line.point(at: max(along - 1, 0))
             let distances = nearby.map { Locator.nearest(on: $0.points, to: p).distance }
             let own = nearby.indices.filter { distances[$0] < 2 && Locator.runsAlong(nearby[$0].points, at: p, direction: direction) }
             let ownOrder = own.map { nearby[$0].order }.max()
-            let above = nearby.indices.filter { k in !own.contains(k) && (ownOrder.map { nearby[k].order > $0 } ?? true) }
+            let above = nearby.indices.filter { k in
+                !own.contains(k) && (ownOrder.map { nearby[k].order > $0 } ?? (nearby[k].color != ownColor))
+            }
             let covered = above.contains { distances[$0] < nearby[$0].half - 1.5 }
             // At the very edge of a line's band (within 1.5 units of it) a dot is partly under it either way: skip.
             let edge = above.contains { abs(distances[$0] - nearby[$0].half) < 1.5 }
@@ -659,7 +732,7 @@ final class Locator {
     }
 
     /// True if a polyline passes within 1.5 map units of `point` along `direction`.
-    private static func runsAlong(_ points: [CGPoint], at point: CGPoint, direction: CGPoint) -> Bool {
+    static func runsAlong(_ points: [CGPoint], at point: CGPoint, direction: CGPoint) -> Bool {
         for (a, b) in zip(points, points.dropFirst()) {
             let ab = b - a, length2 = ab.x * ab.x + ab.y * ab.y
             guard length2 > 0 else { continue }
@@ -736,7 +809,7 @@ final class Locator {
         if upcoming.count == trip.upcoming.count && vehicleOnMap { return trip }
         return Trip(feed: trip.feed, tripID: trip.tripID, routeID: trip.routeID,
                     status: vehicleOnMap || trip.status == nil ? trip.status : "IN_TRANSIT_TO",
-                    vehicleStop: vehicleOnMap ? trip.vehicleStop : nil, upcoming: upcoming)
+                    vehicleStop: vehicleOnMap ? trip.vehicleStop : nil, upcoming: upcoming, reported: trip.reported)
     }
 
     /// True if one of the route's patterns stops at station `a` and then, within 8 stops, at platform `stop`.
@@ -754,6 +827,9 @@ final class Locator {
 
     /// A station's name ("59 St-Columbus Circle"), or its ID if it isn't on the map.
     func stationName(_ station: String) -> String { net.stations[station]?.name ?? station }
+
+    /// A trip whose next stop's time is this many seconds in the past counts as a leftover (the notebook's rule).
+    var staleAfter: Double { net.settings.staleAfterS }
 
     /// The station of a platform (nil if it isn't on the map).
     func stationOf(_ platform: String) -> String? {

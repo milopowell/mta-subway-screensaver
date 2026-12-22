@@ -114,7 +114,9 @@ At 20 times speed there are dozens of stops and starts every second, so the time
 
 ### Service alerts
 
-The next-train board lists the MTA's service alerts for each home station's lines, under the station's name: a small yellow warning sign, then the alert's main message with route names drawn as small route symbols, as on the MTA's own notices ("Downtown (1) skips 125 St"). An alert is listed when it's active now and either names that station (or another part of its complex) for one of its routes, or is about a whole line that serves the station at this time of day ("(F) trains are disrupted and rerouted in Brooklyn"). What serves it now comes from the timetable (the routes scheduled to stop there within half an hour, looked up every 5 minutes) and the trains coming. So 79 St, which the 2 serves only late at night, doesn't list a daytime delay on the 2 in the Bronx, while a suspended line, still in the timetable, is listed. Alerts naming the station come first. Each is shown in full (the MTA's longest run to about 160 characters, three or four lines on the board); only if the board would otherwise be taller than its room, after dropping to one train each way, are long ones cut short, down to two lines ending in "…". A station shows at most two, then "+N more alerts".
+The next-train board lists the MTA's service alerts for each home station's lines, under the station's name: a small yellow warning sign, then the alert's main message with route names drawn as small route symbols, as on the MTA's own notices ("Downtown (1) skips 125 St"). An alert is listed when it's active now and either names that station (or another part of its complex) for one of its routes, or is about a whole line that serves the station at this time of day ("(F) trains are disrupted and rerouted in Brooklyn"). What serves it now comes from the timetable (the routes scheduled to stop there within half an hour, looked up every 5 minutes) and the trains coming. So 79 St, which the 2 serves only late at night, doesn't list a daytime delay on the 2 in the Bronx, while a suspended line, still in the timetable, is listed. Alerts naming the station come first. 
+
+Nothing is ever cut short. Alerts are written out in full where there's room (the MTA's longest run to about 160 characters, four or five lines on the close-up's board). When the board would be too tall with them written out, each station's alerts share one line of moving text instead (`AlertTicker`): it holds still for three seconds, slides through every alert at an easy reading pace, and begins again. A station with more than two alerts gets the moving line in any case. Only then, if the board is still too tall, does it list one train fewer each way. (A window too small even for that, such as a 1280 × 800 one in the split layout with four stations, leaves the alerts out rather than the trains.) The text is drawn once and moved by Core Animation, like the trains' glides, so it costs the app nothing while it moves. With the Mac's **Reduce motion** setting it steps along a page at a time instead of sliding.
 
 Alerts can be turned off: **Show service alerts** in the screensaver's Options sheet, or **View > Show Service Alerts** in the preview app (`--no-alerts` in a snapshot). Turned off, the board leaves them out and the alerts feed isn't downloaded at all.
 
@@ -175,7 +177,23 @@ Two more turned up in live data (`--path-audit`, which now gives the feed's stat
 
 Five minutes of live trains afterwards (948 glides) had no jumps, no sideways slides and no glide off the drawn track.
 
-After the fixes, 6 problems remain in the line runs, all minor or rare: the late-night D at Atlantic Av-Barclays Ctr is hidden for its last 14 map units as it crosses the station's pill from the R's track to its own circle; the A at Broad Channel and the E to Parsons Blvd (5 trains a day each) briefly run over a line; and a once-a-day R reroute to Lexington Av/63 St.
+After those fixes 6 minor problems remained. The line-by-line check of 22 December (below) fixed them too: the line runs now find none.
+
+### Every line checked against the picture
+
+The line runs check the motion against the app's own idea of the map. On 22 December 2026 every line was checked against the finished pictures as well, and each of the 29 routes was looked at stop by stop. Three checks came out of it, all part of `tools/check.sh`:
+
+- **`--pixel-audit`** (`--light` for the light map) follows every hop over the finished map picture and compares the color under the dot with where the app hides it: hidden where the picture shows the train's own line on top, or showing where another line covers it.
+- **`--film-audit`** has Core Animation draw the real dot at moments along every crossing, off screen, and reads the picture back: is the dot where the glide should have it, and is it covered just where the upper line's band is?
+- **`--station-audit`** says for every stop of every route whether the train stands on a circle, on its own track, or on neither. `--png DIR` draws a sheet per route with the train's bullet at every stop. (The 5 stops it lists as "on nothing" are fine: a label's thin leader line or a passage is drawn over the track there.)
+
+What they found, now fixed:
+
+- **Stations on the wrong circle.** Some neighbors had each other's circles, so trains rode back over the hop they'd just made (the 7 at 90 St, Junction Blvd and 103 St; the Staten Island Railway at St George and Tompkinsville). They're in `MAP_FIXES`, and `OfficialMap.out_of_order` now warns in §4 if a new map edition brings more.
+- **Where a train stands without a circle of its own** (late nights, reroutes, an express making local stops): on its own line beside the station; if another line is drawn over that spot, on that line's circle (the late-night 2 at 50 St, on the 1's); otherwise on a circle lettered with its color.
+- **Over and under.** A same-colored line where the train's own is missing is a junction, not an overpass, and nothing is hidden inside a station's pill.
+- **Leaving and arriving.** A bullet turned into a dot by stretching one into the other, which flashed for a moment. They now fade into each other in place (`TrainLayers.crossFade`).
+- **Bullets on striped track.** The points of the 6 and 7 express diamonds grow out of the diamond's edge, and on the light map a thin gray outline keeps the white ring and point visible against pale stripes.
 
 ### The motion check: recordings replayed
 
@@ -183,7 +201,7 @@ The line runs use a pretend feed, which is tidy; the real one isn't, and several
 
 ```bash
 zsh tools/record_feeds.sh 60      # record an hour of the live feeds into data/recordings/ (about 80 MB an hour)
-zsh tools/check.sh                # build, then the line runs and every recording replayed; fails if any count went up
+zsh tools/check.sh                # build, then every line's checks and every recording replayed; fails if any count went up
 zsh tools/check.sh --update       # after checking a change is good: save these results as the reference
 ```
 
@@ -192,7 +210,7 @@ zsh tools/check.sh --update       # after checking a change is good: save these 
 The first recording (13 November 2026, midday) found these, now fixed:
 
 - **Glides cut short at the end of a run:** a train later than its last prediction was stood at its last station at once, snapping the dot the rest of the way.
-- **A train missing from one download:** the MTA sometimes leaves a train out of one download. Its dot was removed at once, then started again from the station the next download gave, behind where it had been (a G held at 4 Av-9 St, its dot already at 7 Av). A train now keeps its dot for 35 seconds, a little over one download.
+- **A train missing from one download:** the MTA sometimes leaves a train out of one download. Its dot was removed at once, then started again from the station the next download gave, behind where it had been (a G held at 4 Av-9 St, its dot already at 7 Av). A train now keeps its dot for 65 seconds, a little over two downloads (35 until 22 December, when a rush-hour recording showed trains missing from two in a row).
 - **Stops that aren't stations, again:** under the East River the R's next stop is R60N for a couple of minutes, and the notebook's rule hides a train it can't place, so its dot faded out at Lexington Av/59 St and in at Queens Plaza. Motion now leaves such stops out of every trip (`Locator.onMap`).
 - **Vehicle reports that lag behind:** a vehicle sometimes reports standing a station or more back from where its stops say it is (an E reported back at Canal St after Spring St; a D's report stuck at Bedford Park Blvd for minutes as its stops moved on). The dot, already ahead, was moved back. When the report can't be squared with the stops, the dot's own station settles it. And a dot standing on the track of the train's current hop (the E at Spring St, when the feed switched it to Canal St to W 4 St) carries on from there.
 - **Two trains with one trip code:** a regular A and a supplementary one (067300_A..N55R and 067300_A..N20X002) shared a code, so the time-lapse merged their histories into one train zigzagging between them. One rule now keys both the motion and the history (`Trip.keys`): the trip whose ID sorts first keeps the code.
@@ -209,6 +227,12 @@ The whole 90-minute recording, a day of service changes (5 trains rerouted onto 
 Against the first run of that recording: jumps 8 → 1, going back 24 → 5, fades 81 → 46, no glides cut short; the time-lapse's jumps 15 → 3. The line runs are unchanged.
 
 Most of the fades left were trains the feed first lists after they've already set off: the dot waiting at the first station faded across to them. A waiting dot is now tied to its station, so it glides along the line to catch up (up to 4 stations; further than that it still fades). Fades on that recording: 46 → 19, the rest being trains the feed moves more than 4 stations at once and the rerouted 5s.
+
+A recording of the evening rush on 22 December, with a broken rail on the 1 and delays on several lines, showed one more thing: **held trains.** When a train is held, the feed freezes its predicted times instead of moving them back, so the dot left a station the train was still standing in, then had to go back. The vehicle report in the same feed, a few seconds old, says where the train is. A dot now doesn't leave a station while the report says its train is overdue and still there, and a train held for longer than about 5 minutes stays on the map instead of being dropped as a leftover (`MotionPlanner.held`, `heldLong`).
+
+The same recording had trains rerouted onto other lines that faded where they should have glided. A 3 running local on the 1's track, its dot at 86 St, went back to 72 St when the feed made its next hop 72 St to 96 St: it now carries on along the track it's on. A 2 on the 4/5's track fell a stop behind on hops longer than the catch-up allowed (Grand Central-42 St to 14 St-Union Sq): the limit now covers an express hop or a river crossing.
+
+After these fixes the two recordings together (33,000 glides) have 1 jump, 6 trains going back and 20 fades, and no glide cut short, off the track, or over or under the wrong line. What's left is the feed contradicting itself: a train it moves many stations at once, one it drops for minutes, one it reports back a station.
 
 **The planner's cost.** All this made the planner slower: 8.5 ms a tick (once a second, about 760 trains). Most of it was redone every second though the data changes only every 30: each train's timeline is now kept and reused while its data and its dot's station are unchanged, the trip keys too, and the stops are checked against a set of the map's platforms. Now 2.3 ms a tick, with every result of the check unchanged; the screensaver measured 0.9–1.1% of one core (against 2.3% before, and 1.6–1.9% on 2 November).
 
@@ -436,6 +460,9 @@ cd ~/mta-screensaver/swift && APP=build/DerivedData/Build/Products/Release/Subwa
 | `$APP --path-report out` | Checks the track every hop follows; writes `out.png` with straight hops in red |
 | `$APP --replay ../data/recordings/NAME [--time-lapse] [--follow TRIP]` | Replays a recording through the motion (or the time-lapse) and checks every train's moves (see The motion check) |
 | `$APP --line-runs --png out` | Runs one train along every stop pattern of every line and checks every move its dot makes (see Line runs); `out/` gets a map per route and a close-up of each problem |
+| `$APP --pixel-audit [--light]` | Follows every hop over the finished map picture: is the dot hidden exactly where another line is drawn over its track? |
+| `$APP --film-audit` | Has Core Animation draw the real dots along every crossing and reads the pictures back |
+| `$APP --station-audit --png out [--light]` | Where a train of every route stands at every stop; `out/` gets a sheet per route |
 | `$APP --picker-snapshot out.png --line A` | Renders the home-station picker (optionally browsing one line) |
 | `swiftc -O tools/test_saver.swift -o /tmp/test_saver && /tmp/test_saver swift/build/DerivedData/Build/Products/Release/SubwaySaver.saver /tmp/saver` | Loads the built screensaver as macOS does, runs it on live data, renders it, measures CPU, and checks it stops on `willstop` |
 | `$APP --timing-report --seconds 180` | Compares each dot's arrival at, and departure from, a station with when the real train got there |
@@ -460,7 +487,7 @@ The status line in the preview app shows the train counts and the app's own CPU 
 | `PARK_WINDOW_S` | notebook §1 (exported) | 600 | Trains leaving a terminal within this many seconds are shown parked; later ones are hidden |
 | `TRAIN_DOT_UNITS` | notebook §1 (exported) | 6.5 | Train dot size in map units, before on-screen limits |
 | `FOCUS_VIEWS` | notebook §1 (exported) | 5 presets | Named groups of stations for magnified views |
-| `STATIC_MAX_AGE_DAYS` | notebook §1 | 7 | The schedule and the station list are downloaded again when older than this |
+| `STATIC_MAX_AGE_DAYS` | notebook §1 | 7 | The schedule and the station list are downloaded again when older than this. The station list has two addresses (`STATIONS_URLS`), tried in turn: data.ny.gov retired the one used before in December 2026. It only supplies labels, so if both fail the export goes on with the copy it has, or with plain Northbound / Southbound |
 | `MAP_MAX_AGE_DAYS` | notebook §1 | 30 | The official map is downloaded again when older than this; a new edition goes through the station matching like any other |
 | `cruiseSpeed` | `swift/Shared/MotionPlanner.swift` | 1.5 | Glide speed in map units per second. Higher means brisker motion and longer station waits; lower keeps dots closer to the real trains mid-hop |
 | `WATER`, `PARKS` | `mtamap/style.py` | dark navy, dark green | Tints for water and parks on the black map (re-run §8 and rebuild after changing) |
@@ -511,7 +538,7 @@ These are the issues most likely to affect how smoothly the app runs, roughly in
    macOS can leave the screensaver running while the display sleeps, until the Mac is woken. So downloads and updates pause when the display sleeps and resume when it wakes (Apple's process at 0.0% CPU with the display dark, against 0.1–19% before this). Not yet tested: several displays.
 3. **Network and battery while the screensaver runs.** About 22 MB per hour (17 for the trains, 5 for the alerts) and 1–2% of one core while it shows, and nothing while the display sleeps. On battery, the app could also poll less often.
 
-   Memory, measured on 2 November 2026 (`test_saver --soak 3600`, one hour on live data): the screensaver stayed at 47–55 MB with no upward trend (first 50 MB, last 49 MB), at 1.6–1.9% of one core, and stopped cleanly afterwards (0.01%). Apple's screensaver host running it held about 155 MB. Both are higher than on 29 October (25–34 MB and 83–94 MB, over 2 hours with a 45-minute internet outage), from the larger maps (icons and label outlines) and the timetable; neither grows. The preview app held at 61–63 MB in its default window and settled at about 100 MB in a larger one (bigger map images), as measured on 29 October.
+   Memory, measured on 13 November 2026 (`test_saver --soak 3600`, one hour on live data): the screensaver stayed at 53–62 MB (56 on average) with no upward trend, at 1.0–1.6% of one core (1.3% on average), and stopped cleanly afterwards (0.01%). That's a little more memory than on 2 November (47–55 MB), since each train's timeline is kept between downloads, and less CPU (1.6–1.9% then). Apple's screensaver host running it held about 155 MB on 2 November. The preview app held at 61–63 MB in its default window and settled at about 100 MB in a larger one (bigger map images), as measured on 29 October.
 4. **Two copies of the placement rules.** `locate` exists in Python and in Swift. A change to one must be made in the other and checked with `tools/compare_swift_python.py`. The smooth-motion planner, the timetable trains and the route bullets exist only in Swift, by design: the notebook places trains and checks the data, and the app animates them.
 
 

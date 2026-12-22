@@ -87,7 +87,8 @@ def route_strokes(drawing, COLOR, patterns=False):
         gname = group_of(c)
         if not gname:
             continue
-        casing = [q["lw"] for q in paths[max(i - 2, 0):i] if q.get("casing") and q["segs"] == p["segs"]]
+        casing = [q["lw"] for q in paths[max(i - 2, 0):i]
+                  if (q.get("casing") or q.get("pattern_casing")) and q["segs"] == p["segs"]]  # (hatched lines have one too)
         out.append((i, gname, max([p["lw"]] + casing), flatten(p["segs"])))
     return out, rep_to_group
 
@@ -486,13 +487,16 @@ def without_reversals(path):
     """A path with its back-steps removed: where two pieces of a line overlap, the joined path runs to the end of
     the first, steps back a few units to where the second starts, and carries on (the F at 4 Av-9 St went 700.5 →
     746.0 → 740.7 → 755.1 along x), which made a train overshoot and turn back. Drops every point where the path turns
-    back on itself (sharper than 150°), and repeated points, until there are none."""
+    back on itself (sharper than 150°), points repeated or a hair apart, and little zigzags (`without_kinks`), until
+    there are none."""
     pts = [tuple(p) for p in path]
     changed = True
     while changed and len(pts) > 2:
         changed = False
-        # Repeated points (zero-length steps).
-        pts = [p for k, p in enumerate(pts) if k == 0 or np.linalg.norm(np.subtract(p, pts[k - 1])) > 1e-6]
+        # Repeated points, or a hair apart (under 0.3 map units, too small to see but enough to make a corner). The two
+        # ends stay: that's where the train stands.
+        pts = [p for k, p in enumerate(pts)
+               if k in (0, len(pts) - 1) or np.linalg.norm(np.subtract(p, pts[k - 1])) > 0.3]
         for k in range(1, len(pts) - 1):
             a, b = np.subtract(pts[k], pts[k - 1]), np.subtract(pts[k + 1], pts[k])
             la, lb = np.linalg.norm(a), np.linalg.norm(b)
@@ -501,6 +505,30 @@ def without_reversals(path):
                 del pts[k]
                 changed = True
                 break
+    return without_kinks(pts)
+
+
+def without_kinks(pts, longest=2.0, corner=35.0):
+    """A path without its little zigzags: where two pieces of a line meet slightly side by side, the joined path steps
+    sideways from one to the other (the A at Broad Channel, from the hatched Rockaway Park track to its own line), and a
+    train visibly jogged there. A step up to `longest` map units with a corner sharper than `corner` degrees one way at
+    its start and the other way at its end is dropped, so the path runs straight through."""
+    def heading(a, b):
+        return np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0]))
+
+    def turn(a, b, c):  # degrees, left positive
+        return (heading(b, c) - heading(a, b) + 180) % 360 - 180
+
+    pts, k = list(pts), 1
+    while k < len(pts) - 2:
+        a, b, c, d = pts[k - 1:k + 3]
+        first, second = turn(a, b, c), turn(b, c, d)
+        if (np.linalg.norm(np.subtract(c, b)) <= longest and first * second < 0
+                and abs(first) > corner and abs(second) > corner):
+            del pts[k:k + 2]  # both ends of the step
+            k = max(k - 1, 1)
+        else:
+            k += 1
     return pts
 
 

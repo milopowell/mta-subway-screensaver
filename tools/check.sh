@@ -5,8 +5,10 @@
 #   zsh tools/check.sh            run the checks; fails if any count of problems went up
 #   zsh tools/check.sh --update   run them and save the results as the new reference (after checking a change is good)
 #
-# What it runs (the preview app, built in Release first):
-#   1. the line runs (--line-runs): one train along every stop pattern of every line, each move checked;
+# What it runs (the preview app, built in Release first), several at a time:
+#   1. for every line: the line runs (--line-runs: one train along every stop pattern, each move checked), where each
+#      train stands (--station-audit), its path against the finished map picture, dark and light (--pixel-audit), and the
+#      dots as Core Animation really draws them across every crossing (--film-audit);
 #   2. for each recording in data/recordings/ (made with tools/record_feeds.sh): the recording replayed through the
 #      app's motion (--replay), and through the time-lapse (--replay --time-lapse), each move checked.
 # Results go in data/check/latest/ (the counts as JSON, the reports as text); the reference is data/check/reference/.
@@ -32,19 +34,32 @@ print -P "%B==> Building the preview app%b"
     build -quiet) >$latest/build.log 2>&1 || { tail -15 $latest/build.log >&2; fail "the build failed (all of it is in $latest/build.log)."; }
 app=swift/build/DerivedData/Build/Products/Release/SubwayPreview.app/Contents/MacOS/SubwayPreview
 
-# ---- 2. Line runs ----
-print -P "%B==> Line runs (every stop pattern, about 20 s)%b"
-$app --line-runs --json $latest/line-runs.json >$latest/line-runs.txt 2>&1 || fail "the line runs stopped (see $latest/line-runs.txt)."
-
-# ---- 3. Recordings ----
+# ---- 2 and 3. The checks, side by side ----
+names=()
+start() {  # start <name> <options…>: runs the app with them in the background, its report in <name>.txt, counts in <name>.json
+    local name=$1; shift
+    names+=($name)
+    $app "$@" --json $latest/$name.json >$latest/$name.txt 2>&1 &
+}
+print -P "%B==> Every line: runs, stations, crossings on the map (dark and light) and as drawn%b"
+start line-runs --line-runs
+start stations --station-audit
+start map-dark --pixel-audit
+start map-light --pixel-audit --light
+start drawn --film-audit
+wait
 recordings=(data/recordings/*(N/))
 (( ${#recordings} )) || print "No recordings in data/recordings/ (make one with: zsh tools/record_feeds.sh 60)"
 for rec in $recordings; do
     name=${rec:t}
     print -P "%B==> Replaying $name%b"
-    $app --replay $rec --json $latest/$name.json >$latest/$name.txt 2>&1 || fail "replaying $name stopped (see $latest/$name.txt)."
-    $app --replay $rec --time-lapse --json $latest/$name.time-lapse.json >$latest/$name.time-lapse.txt 2>&1 \
-        || fail "the time-lapse of $name stopped (see $latest/$name.time-lapse.txt)."
+    start $name --replay $rec
+    start $name.time-lapse --replay $rec --time-lapse
+    (( ${#jobstates} >= 6 )) && wait  # a few at a time
+done
+wait
+for name in $names; do
+    [[ -s $latest/$name.json ]] || fail "$name stopped before it finished (see $latest/$name.txt)."
 done
 
 # ---- 4. Compare with the reference ----
@@ -66,7 +81,7 @@ for now_file in sorted(latest.glob("*.json")):
     print(f"\n{now_file.stem}" + ("" if saved else "  (new: no reference yet)"))
     for kind, count in sorted(now.items()):
         # Glides and runs are how much was checked, not problems.
-        if kind in ("glides", "runs"):
+        if kind in ("glides", "runs", "stops"):
             print(f"  {kind:28} {count}")
             continue
         before = saved.get(kind) if saved else None

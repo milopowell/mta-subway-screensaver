@@ -25,6 +25,12 @@ import AppKit
 //   --path-report <file>                 check the track every hop is drawn along; writes <file>.png
 //   --record-feeds DIR [--seconds S]     save the live feeds every 30 s for S seconds (3600), for --replay
 //   --replay DIR [--time-lapse --json F --follow TRIP] replay a recording through the motion (or the time-lapse) and check every move
+//   --pixel-audit [--route R --light --png DIR --json F]  every line run's glides against the finished map picture:
+//                                        hidden exactly where another line covers them, on a line, in its middle
+//   --station-audit [--route R --light --png DIR --json F]  where every train stands: on a circle, its track or nothing;
+//                                        DIR gets a sheet per route with every stop's bullet drawn on the map
+//   --film-audit [--route R --json F]    every line run's glides filmed as Core Animation draws them: the dot whole on its
+//                                        line, and gone under the lines that cover it
 //   --line-runs [--route R --png DIR --trace --json F]  one train along every stop pattern, start to end, checking every move its dot
 //                                        makes (order, jumps, track, over and under); DIR gets a map per route
 //                                        and a close-up of each problem
@@ -546,6 +552,260 @@ if let dir = value(after: "--replay") {
     exit(0)
 }
 
+if arguments.contains("--pixel-audit") {
+    // Every glide of every line run (or one route: --route R) against the finished map picture (PixelAudit): is the dot
+    // hidden exactly where another line is drawn over its own, always on a line, and in the middle of it?
+    // --png DIR: a close-up of each problem. --json FILE: the counts (for tools/check.sh).
+    guard let hooks = SubwayView(frame: .zero).testHooks,
+          let url = SubwayView.resources.url(forResource: arguments.contains("--light") ? "map_light" : "map_black", withExtension: "pdf"),
+          let document = MapDocument(url: url),
+          let audit = PixelAudit(document: document, network: hooks.network, locator: hooks.locator)
+    else { fail("network.json or the map isn't bundled") }
+    let network = hooks.network, locator = hooks.locator, only = value(after: "--route")
+    print("line colors as drawn: " + audit.learned.map { "\($0.color) \($0.drawn.joined(separator: "/"))" }.joined(separator: ", "))
+    // Each hop's glide once (patterns share hops), with how many trains a day make it.
+    var hops: [String: (route: String, glide: MotionPlanner.Glide, trips: Int)] = [:], order: [String] = []
+    for run in LineRunner.runAll(network.patterns.filter { only == nil || $0.route == only }, network: network) {
+        for glide in run.check.glides {
+            let key = "\(run.pattern.route)|\(glide.from)|\(glide.to)"
+            if hops[key] == nil { hops[key] = (run.pattern.route, glide, 0); order.append(key) }
+            hops[key]!.trips += run.pattern.trips
+        }
+    }
+    var problems: [(PixelAudit.Problem, Int, [CGPoint])] = [], judged: [String: (hops: Int, units: Double, covered: Double)] = [:]
+    for key in order {
+        let hop = hops[key]!
+        let result = audit.check(route: hop.route, from: hop.glide.from, to: hop.glide.to, path: hop.glide.path)
+        problems += result.problems.map { ($0, hop.trips, hop.glide.path) }
+        let before = judged[hop.route] ?? (0, 0, 0)
+        judged[hop.route] = (before.hops + 1, before.units + result.judged, before.covered + result.covered)
+    }
+    let kinds = PixelAudit.Kind.allCases
+    print("route  hops  units judged  units under a line  " + kinds.map(\.rawValue).joined(separator: " | "))
+    for (route, j) in judged.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+        print(String(format: "%-5@ %5d %13.0f %19.0f  ", route, j.hops, j.units, j.covered)
+              + kinds.map { kind in String(problems.filter { $0.0.route == route && $0.0.kind == kind }.count) }.joined(separator: " | "))
+    }
+    // The problems, most visible first within each kind.
+    var number = 0, numbered: [(Int, PixelAudit.Problem, [CGPoint])] = []
+    for kind in kinds {
+        let list = problems.filter { $0.0.kind == kind }.sorted { $0.0.length > $1.0.length }
+        print("\(kind.rawValue): \(list.count)")
+        for (p, trips, path) in list {
+            number += 1
+            numbered.append((number, p, path))
+            print(String(format: "  %3d. %@ %@ to %@: %.1f units, %@ (%d trains a day; near %.0f, %.0f)", number, p.route,
+                         locator.stationName(p.from), locator.stationName(p.to), p.length, p.detail, trips, p.at.x, p.at.y))
+        }
+    }
+    if let json = value(after: "--json") {
+        var summary = ["glides": order.count]
+        for kind in kinds { summary[kind.rawValue] = problems.filter { $0.0.kind == kind }.count }
+        try JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: json))
+    }
+    if let dir = value(after: "--png") {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        for (n, p, path) in numbered.prefix(120) {
+            // 60 map units square at 8 pixels a unit: the path, white where the dot shows and yellow where it's hidden.
+            let area = CGRect(x: p.at.x - 30, y: p.at.y - 30, width: 60, height: 60)
+            guard let map = document.renderImage(mapRect: area, pixelSize: CGSize(width: 480, height: 480)),
+                  let ctx = CGContext(data: nil, width: 480, height: 480, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { continue }
+            ctx.draw(map, in: CGRect(x: 0, y: 0, width: 480, height: 480))
+            ctx.scaleBy(x: 8, y: 8)
+            ctx.translateBy(x: -area.minX, y: -area.minY)
+            let line = Polyline(path), bands = locator.overpasses(path: path)
+            for along in stride(from: CGFloat(0), through: line.length, by: 0.5) {
+                let q = line.point(at: along)
+                ctx.setFillColor(bands.contains { $0.contains(q) } ? CGColor(red: 1, green: 0.9, blue: 0, alpha: 1) : CGColor(gray: 1, alpha: 1))
+                ctx.fillEllipse(in: CGRect(x: q.x - 0.5, y: q.y - 0.5, width: 1, height: 1))
+            }
+            ctx.setStrokeColor(CGColor(red: 1, green: 0, blue: 1, alpha: 1))
+            ctx.setLineWidth(0.4)
+            ctx.strokeEllipse(in: CGRect(x: p.at.x - 5, y: p.at.y - 5, width: 10, height: 10))
+            try NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!
+                .write(to: URL(fileURLWithPath: "\(dir)/pixel-\(n).png"))
+        }
+        print("wrote \(min(numbered.count, 120)) close-ups to \(dir)")
+    }
+    exit(0)
+}
+
+if arguments.contains("--station-audit") {
+    // Every station of every route (or one: --route R) as the timetable stops there: is the train standing on a circle of the
+    // map, or on its track, or on nothing? --png DIR: a sheet per route, every stop with the train's bullet drawn on it.
+    guard let hooks = SubwayView(frame: .zero).testHooks,
+          let url = SubwayView.resources.url(forResource: arguments.contains("--light") ? "map_light" : "map_black", withExtension: "pdf"),
+          let document = MapDocument(url: url),
+          let audit = PixelAudit(document: document, network: hooks.network, locator: hooks.locator)
+    else { fail("network.json or the map isn't bundled") }
+    let network = hooks.network, locator = hooks.locator, only = value(after: "--route")
+    // Each route's stops, in the order of its patterns (busiest first), with the trains a day stopping there and the hop on.
+    struct Stop { let station: String; var trips: Int; let next: String? }
+    var stops: [String: [Stop]] = [:]
+    for pattern in network.patterns where only == nil || pattern.route == only {
+        let ids = pattern.stops.compactMap(locator.stationOf)
+        for (i, s) in ids.enumerated() {
+            if let k = stops[pattern.route, default: []].firstIndex(where: { $0.station == s }) {
+                stops[pattern.route]![k].trips += pattern.trips
+            } else {
+                stops[pattern.route, default: []].append(Stop(station: s, trips: pattern.trips, next: i + 1 < ids.count ? ids[i + 1] : nil))
+            }
+        }
+    }
+    let routes = stops.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    var counts: [PixelAudit.Stand: Int] = [:]
+    for route in routes {
+        for stop in stops[route]! {
+            let p = locator.standPoint(route: route, station: stop.station, to: stop.next), stand = audit.stand(at: p)
+            counts[stand, default: 0] += 1
+            if stand != .circle {
+                print(String(format: "  %@ at %@: %@ (%d trains a day; %.0f, %.0f)", route, locator.stationName(stop.station), stand.rawValue,
+                             stop.trips, p.x, p.y))
+            }
+        }
+    }
+    print(PixelAudit.Stand.allCases.map { "\($0.rawValue): \(counts[$0] ?? 0)" }.joined(separator: ", "))
+    if let json = value(after: "--json") {
+        try JSONSerialization.data(withJSONObject: ["stops": counts.values.reduce(0, +), "standing on nothing": counts[.nothing] ?? 0],
+                                   options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: json))
+    }
+    if let dir = value(after: "--png"),
+       let film = GlideFilm(document: document, locator: locator,
+                            colors: network.routes.mapValues { (NSColor(hex: $0.color), NSColor(hex: $0.textColor)) }, units: 44) {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if arguments.contains("--light") { film.panel.theme = .light }  // the bullets as the light map has them
+        let cell = 230, columns = 9, caption = 22
+        for route in routes {
+            let list = stops[route]!, rows = (list.count + columns - 1) / columns
+            let sheet = CGContext(data: nil, width: cell * columns, height: (cell + caption) * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            for (i, stop) in list.enumerated() {
+                let p = locator.standPoint(route: route, station: stop.station, to: stop.next)
+                film.look(at: p)
+                film.panel.clearTrains()
+                film.panel.apply([.place(key: "s", point: p, look: .stopped, route: route,
+                                         heading: stop.next.flatMap { locator.departureHeading(route: route, from: stop.station, to: $0) })],
+                                 animated: false, fadeIn: false)
+                CATransaction.flush()
+                let x = (i % columns) * cell, y = (rows - 1 - i / columns) * (cell + caption)
+                if let image = film.image(film.frame(at: CACurrentMediaTime() + 5)) {
+                    sheet.draw(image, in: CGRect(x: x + 1, y: y + 1, width: cell - 2, height: cell - 2))
+                }
+                let text = NSAttributedString(string: "\(i + 1) \(locator.stationName(stop.station))", attributes: [
+                    .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.white])
+                sheet.saveGState()
+                sheet.clip(to: CGRect(x: x, y: y + cell, width: cell - 4, height: caption))
+                sheet.textPosition = CGPoint(x: x + 4, y: y + cell + 6)
+                CTLineDraw(CTLineCreateWithAttributedString(text), sheet)
+                sheet.restoreGState()
+            }
+            try NSBitmapImageRep(cgImage: sheet.makeImage()!).representation(using: .png, properties: [:])!
+                .write(to: URL(fileURLWithPath: "\(dir)/stops-\(route).png"))
+        }
+        print("wrote \(routes.count) sheets to \(dir)")
+    }
+    exit(0)
+}
+
+if arguments.contains("--film-audit") {
+    // Every glide of every line run (or one route: --route R), filmed as the screensaver draws it (GlideFilm): across each
+    // crossing in fine steps, and here and there in between. Is the drawn dot whole on its line, and gone under the others?
+    guard let hooks = SubwayView(frame: .zero).testHooks,
+          let url = SubwayView.resources.url(forResource: "map_black", withExtension: "pdf"), let document = MapDocument(url: url),
+          let film = GlideFilm(document: document, locator: hooks.locator, colors: [:])
+    else { fail("network.json isn't bundled, or this Mac has no Metal") }
+    let only = value(after: "--route"), clock = Date()
+    var seen = Set<String>(), rows: [String: (glides: Int, crossings: Int, read: Int, wrong: Int)] = [:], notes: [String] = []
+    for run in LineRunner.runAll(hooks.network.patterns.filter { only == nil || $0.route == only }, network: hooks.network) {
+        for glide in run.check.glides where seen.insert("\(run.pattern.route)|\(glide.from)|\(glide.to)").inserted {
+            let line = Polyline(glide.path), bands = hooks.locator.overpasses(path: glide.path)
+            // Where the dot goes under and comes out: a frame every map unit and a half around each; elsewhere every 30.
+            var edges: [CGFloat] = [], before = bands.contains { $0.contains(line.point(at: 0)) }
+            for at in stride(from: CGFloat(0.5), through: line.length, by: 0.5) {
+                let now = bands.contains { $0.contains(line.point(at: at)) }
+                if now != before { edges.append(at) }
+                before = now
+            }
+            let spots = Array(stride(from: CGFloat(3), to: line.length, by: 1.5)).filter { at in
+                edges.contains { abs($0 - at) < 6 } || Int(at / 1.5) % 20 == 0 }
+            let result = film.check(path: glide.path, at: spots)
+            let row = rows[run.pattern.route] ?? (0, 0, 0, 0)
+            rows[run.pattern.route] = (row.glides + 1, row.crossings + (edges.count + 1) / 2, row.read + result.read, row.wrong + result.wrong.count)
+            if let first = result.wrong.first {
+                notes.append(String(format: "%@ %@ to %@: %d of %d spots, %@ near (%.0f, %.0f)", run.pattern.route,
+                                    hooks.locator.stationName(glide.from), hooks.locator.stationName(glide.to), result.wrong.count,
+                                    result.read, first.what, first.at.x, first.at.y))
+            }
+        }
+    }
+    print("route  glides  crossings  spots read  wrong")
+    for (route, r) in rows.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+        print(String(format: "%-5@ %7d %10d %11d %6d", route, r.glides, r.crossings, r.read, r.wrong))
+    }
+    print(String(format: "%d glides, %d crossings, %d spots read, %d wrong (%.0f s)", rows.values.map(\.glides).reduce(0, +),
+                 rows.values.map(\.crossings).reduce(0, +), rows.values.map(\.read).reduce(0, +), rows.values.map(\.wrong).reduce(0, +),
+                 -clock.timeIntervalSinceNow))
+    for note in notes.prefix(40) { print("  " + note) }
+    if let json = value(after: "--json") {
+        try JSONSerialization.data(withJSONObject: ["glides": seen.count, "spots drawn wrongly": rows.values.map(\.wrong).reduce(0, +)],
+                                   options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: json))
+    }
+    exit(0)
+}
+
+if let output = value(after: "--film-test") {
+    // One glide filmed as the screensaver draws it: --film-test out.png --hop ROUTE FROM TO, 8 frames, for a look at the
+    // drawing. --leaving: instead, its first second and a half, as the waiting bullet turns into the moving dot;
+    // --arriving: the last of the glide, and the dot turning into the bullet.
+    guard let hooks = SubwayView(frame: .zero).testHooks, let i = arguments.firstIndex(of: "--hop"), i + 3 < arguments.count,
+          let url = SubwayView.resources.url(forResource: "map_black", withExtension: "pdf"), let document = MapDocument(url: url),
+          let film = GlideFilm(document: document, locator: hooks.locator,
+                               colors: hooks.network.routes.mapValues { (NSColor(hex: $0.color), NSColor(hex: $0.textColor)) })
+    else { fail("needs --hop ROUTE FROM TO") }
+    let path = hooks.locator.hopLine(route: arguments[i + 1], from: arguments[i + 2], to: arguments[i + 3]).line
+    let route = arguments[i + 1], leaving = arguments.contains("--leaving"), arriving = arguments.contains("--arriving")
+    let here = hooks.locator.standPoint(route: route, station: arguments[i + 2], to: arguments[i + 3])
+    let there = hooks.locator.standPoint(route: route, station: arguments[i + 3], from: arguments[i + 2])
+    let points = (hypot(here.x - path.points[0].x, here.y - path.points[0].y) > 0.5 ? [here] : []) + path.points
+    let seconds = 20.0
+    film.look(at: leaving ? here : arriving ? there : path.point(at: path.length / 2))
+    if leaving || arriving {
+        film.panel.apply([.place(key: "t", point: here, look: .stopped, route: route,
+                                 heading: hooks.locator.departureHeading(route: route, from: arguments[i + 2], to: arguments[i + 3]))], fadeIn: false)
+        CATransaction.flush()
+        _ = film.frame(at: CACurrentMediaTime() + 1)
+        Thread.sleep(forTimeInterval: 0.6)  // the bullet has settled
+    }
+    film.panel.apply([.travel(key: "t", path: points, duration: leaving || arriving ? seconds : 10)], fadeIn: false)
+    CATransaction.flush()
+    var start = CACurrentMediaTime()
+    // The moments: evenly through the glide, or close together at its start or end.
+    var times = (1...8).map { 10 * Double($0) / 9 }
+    if leaving { times = [0.02, 0.1, 0.2, 0.3, 0.45, 1.5, 3, 4.5] }
+    if arriving { times = [14, 17, 18.5, 19.8, 0.02, 0.12, 0.25, 0.6] }
+    let sheet = CGContext(data: nil, width: film.size * 4, height: film.size * 2, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    for k in 0..<8 {
+        if arriving, k == 4 {  // it arrives: the planner stands it at the station
+            film.panel.clearTrains()
+            film.panel.apply([.place(key: "t", point: there, look: .moving, route: route)], fadeIn: false)
+            CATransaction.flush()
+            _ = film.frame(at: CACurrentMediaTime())
+            Thread.sleep(forTimeInterval: 0.1)
+            film.panel.apply([.place(key: "t", point: there, look: .stopped, route: route)], fadeIn: false)
+            CATransaction.flush()
+            start = CACurrentMediaTime()
+        }
+        if let image = film.image(film.frame(at: start + times[k])) {
+            sheet.draw(image, in: CGRect(x: (k % 4) * film.size, y: (1 - k / 4) * film.size, width: film.size, height: film.size))
+        }
+    }
+    try NSBitmapImageRep(cgImage: sheet.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: output))
+    exit(0)
+}
+
 if arguments.contains("--line-runs") {
     // Line runs (LineRun.swift): one train at a time along every stop pattern of every route (or one route: --route R),
     // first station to last, moved by the app's own MotionPlanner on a simulated clock, with every move its dot makes
@@ -559,8 +819,8 @@ if arguments.contains("--line-runs") {
     // Run every pattern, route by route.
     var runs: [String: [LineRunner.Run]] = [:]
     let clock = Date()
-    for pattern in network.patterns where only == nil || pattern.route == only {
-        if let run = LineRunner.run(pattern, network: network, locator: locator) { runs[pattern.route, default: []].append(run) }
+    for run in LineRunner.runAll(network.patterns.filter { only == nil || $0.route == only }, network: network) {
+        runs[run.pattern.route, default: []].append(run)
     }
     let allRuns = runs.values.flatMap { $0 }
     // --trace: for each run with problems, its stations and every glide (for tracking a problem down).

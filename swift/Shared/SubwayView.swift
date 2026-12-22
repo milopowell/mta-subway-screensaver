@@ -306,8 +306,8 @@ final class SubwayView: NSView {
     /// Clear glass is drawn by the board itself (the map shows through, unblurred, under a tint and the text backdrops)
     /// rather than with Apple's clear glass style, which the screensaver drew like regular glass: a screensaver's window
     /// is never the active one.
-    /// The close-up's board can grow up to this tall.
-    private var closeUpBoardMaxHeight: CGFloat { bounds.height * 0.7 }
+    /// The board can grow up to this tall.
+    private var boardMaxHeight: CGFloat { bounds.height * 0.7 }
 
     /// The board's height after its service alerts changed. In the close-up the board floats over the map, so only the
     /// board is resized (a full layout would recreate every train dot); in the split layout its height sets the
@@ -316,7 +316,7 @@ final class SubwayView: NSView {
         guard let (frame, closeUp) = boardPlacement else { return }
         guard closeUp else { needsLayout = true; return }
         placeBoard(CGRect(x: frame.minX, y: frame.minY, width: frame.width,
-                          height: boardHeight(width: frame.width, maxHeight: closeUpBoardMaxHeight)), closeUp: true)
+                          height: boardHeight(width: frame.width, maxHeight: boardMaxHeight)), closeUp: true)
     }
 
     private func placeBoard(_ frame: CGRect, closeUp: Bool) {
@@ -556,6 +556,7 @@ final class SubwayView: NSView {
     private func applyReduceMotion() {
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for panel in [fullPanel, zoomPanel].compactMap({ $0 }) { panel.reduceMotion = reduce }
+        nextTrains.reduceMotion = reduce
     }
 
     /// Sizes a note to its text.
@@ -703,7 +704,6 @@ final class SubwayView: NSView {
         }
         // New or cleared alerts change the board's height: lay it out again.
         let alertsChanged = boards.map(\.alerts) != nextTrains.boards.map(\.alerts)
-            || boards.map(\.moreAlerts) != nextTrains.boards.map(\.moreAlerts)
         nextTrains.boards = boards
         if alertsChanged { refitBoard() }
     }
@@ -770,25 +770,30 @@ final class SubwayView: NSView {
         return CGRect(origin: CGPoint(x: x, y: y), size: shown)
     }
 
-    /// The next-train board's height for this width: as tall as its content, with 3 trains each way for one
-    /// station and 2 for more, fewer if that would be taller than `maxHeight`, and if even one each way is too tall,
-    /// long service alerts cut short (down to two lines each). Sets the board's row count and alert line limit.
-    private func boardHeight(width: CGFloat, maxHeight: CGFloat) -> CGFloat {
+    /// The next-train board's height for this width: as tall as its content, with 3 trains each way for one station and 2
+    /// for more. If that would be taller than `comfortable` (`maxHeight` unless given), the service alerts go on one line of
+    /// moving text per station, and if it still would be, it lists one train fewer each way. Sets the board's row count and
+    /// how it shows alerts.
+    private func boardHeight(width: CGFloat, maxHeight: CGFloat, comfortable: CGFloat? = nil) -> CGFloat {
         let stations = settings.homeStations.filter { network?.stations[$0] != nil }.count
-        var perDirection = stations <= 1 ? 3 : 2
-        nextTrains.alertLineLimit = NextTrainsView.alertLinesMost
-        var alerts = nextTrains.alertLines(width: width)
-        func needs(_ rows: Int) -> CGFloat {
-            NextTrainsView.height(stations: stations, perDirection: rows, width: width, alertLines: alerts.lines,
-                                  alertStations: alerts.stations)
+        func needs(_ rows: Int, _ style: NextTrainsView.AlertStyle) -> CGFloat {
+            let alerts = nextTrains.alertLines(width: width, style: style)
+            return NextTrainsView.height(stations: stations, perDirection: rows, width: width, alertLines: alerts.lines,
+                                         alertStations: alerts.stations)
         }
-        while perDirection > 1, needs(perDirection) > maxHeight { perDirection -= 1 }
-        while nextTrains.alertLineLimit > 2, needs(perDirection) > maxHeight {
-            nextTrains.alertLineLimit -= 1
-            alerts = nextTrains.alertLines(width: width)
+        for rows in stride(from: stations <= 1 ? 3 : 2, through: 1, by: -1) {
+            // One train each way is the least it can list, so that may take all the room there is.
+            let room = rows > 1 ? comfortable ?? maxHeight : maxHeight
+            for style in [NextTrainsView.AlertStyle.written, .moving] where needs(rows, style) <= room {
+                nextTrains.perDirection = rows
+                nextTrains.alertStyle = style
+                return needs(rows, style).rounded()
+            }
         }
-        nextTrains.perDirection = perDirection
-        return min(needs(perDirection), maxHeight).rounded()
+        // A very small window: the trains alone.
+        nextTrains.perDirection = 1
+        nextTrains.alertStyle = .hidden
+        return min(needs(1, .hidden), maxHeight).rounded()
     }
 
     /// Gives a panel or the board the look of a card floating over the map (close-up), or none (split).
@@ -813,6 +818,7 @@ final class SubwayView: NSView {
         let closeUp = settings.layout == .closeUp && homeRegion != nil
         let split = !closeUp && w / h >= 1.2 && homeRegion != nil
         nextTrains.wantsLayer = true
+        if nextTrains.scale != scale { nextTrains.scale = scale }  // its moving text is drawn as images
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         styleAsCard(fullPanel.root, closeUp)
@@ -842,14 +848,15 @@ final class SubwayView: NSView {
             let boardBottom: CGFloat = showsStatus ? 32 : margin  // above the status line
             nextTrains.isHidden = false
             placeBoard(CGRect(x: margin, y: boardBottom, width: boardWidth,
-                              height: boardHeight(width: boardWidth, maxHeight: closeUpBoardMaxHeight)), closeUp: true)
+                              height: boardHeight(width: boardWidth, maxHeight: boardMaxHeight)), closeUp: true)
         } else if split {
             fullPanel.root.isHidden = false
             let fullWidth = min(h * mapAspect, w * 0.6)
             let gap: CGFloat = 2  // thin black divider
             let rightX = fullWidth + gap, rightWidth = w - rightX
-            // The board is as tall as its content (at most half the column); the magnified map gets the rest.
-            let board = boardHeight(width: rightWidth, maxHeight: h * 0.5)
+            // The board is as tall as its content; the magnified map gets the rest. It lists fewer trains to stay within
+            // half the column, and takes more only when four stations or their alerts need it.
+            let board = boardHeight(width: rightWidth, maxHeight: boardMaxHeight, comfortable: h * 0.5)
             fullPanel.dotRange = 6...10
             fullPanel.layout(frame: CGRect(x: 0, y: 0, width: fullWidth, height: h), showing: document.bounds, scale: scale)
             zoomPanel?.root.isHidden = false
@@ -976,6 +983,13 @@ final class SubwayView: NSView {
         }
         layout()
         updateTrains(now: now, animated: false)
+        // Service alerts make the board taller, and the map above it shorter: on screen the next layout pass does that.
+        if needsLayout {
+            layout()
+            for panel in [fullPanel, zoomPanel].compactMap({ $0 }) { panel.clearTrains() }  // in the old coordinates
+            for panel in shownPanels { panel.apply(planner?.resync(now: now) ?? [], animated: false) }
+            updateTrains(now: now, animated: false)
+        }
         guard let layer,
               let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -995,7 +1009,9 @@ final class SubwayView: NSView {
             ctx.clip(to: nextTrains.bounds)
             let previous = NSGraphicsContext.current
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            nextTrains.drawsMovingText = true
             nextTrains.draw(nextTrains.bounds)
+            nextTrains.drawsMovingText = false
             NSGraphicsContext.current = previous
             ctx.restoreGState()
         }
