@@ -63,6 +63,24 @@ targets = {
             "COMBINE_HIDPI_IMAGES": "YES",
         },
     },
+    "SubwayTests": {  # runs the project's tests (tools/check.sh) and shows how they went; it only starts them, so it needs no map
+        "groups": ["Tests"],
+        "files": ["Shared/BuildInfo.swift"],
+        "protobuf": False,
+        "product": "SubwayTests.app",
+        "file_type": "wrapper.application",
+        "product_type": '"com.apple.product-type.application"',
+        "settings": {
+            **common_target,
+            "PRODUCT_BUNDLE_IDENTIFIER": "com.milopowell.subway.tests",
+            "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",  # Assets.xcassets in the app's folder (tools/make_icons.swift)
+            "INFOPLIST_KEY_NSPrincipalClass": "NSApplication",
+            "INFOPLIST_KEY_CFBundleDisplayName": '"Subway Tests"',
+            "INFOPLIST_KEY_LSApplicationCategoryType": '"public.app-category.developer-tools"',
+            "LD_RUNPATH_SEARCH_PATHS": '"@executable_path/../Frameworks"',
+            "COMBINE_HIDPI_IMAGES": "YES",
+        },
+    },
     "SubwaySaver": {
         "groups": ["Shared", "Saver", "export"],
         "product": "SubwaySaver.saver",
@@ -105,7 +123,10 @@ project_settings = {
     },
 }
 
-folders = {"Shared": "Shared", "PreviewApp": "PreviewApp", "Sandbox": "Sandbox", "Saver": "Saver", "export": "../export"}
+folders = {"Shared": "Shared", "PreviewApp": "PreviewApp", "Sandbox": "Sandbox", "Tests": "Tests", "Saver": "Saver", "export": "../export"}
+with_protobuf = [t for t, spec in targets.items() if spec.get("protobuf", True)]  # the targets that read the feeds
+# Single files from another folder that a target also compiles: (target, path).
+single_files = [(t, path) for t, spec in targets.items() for path in spec.get("files", [])]
 
 
 def settings_block(d, indent):
@@ -116,15 +137,20 @@ def settings_block(d, indent):
 lines = ["// !$*UTF8*$!", "{", "\tarchiveVersion = 1;", "\tclasses = {", "\t};", "\tobjectVersion = 77;", "\tobjects = {", ""]
 
 lines.append("/* Begin PBXBuildFile section */")
-for t in targets:
+for t in with_protobuf:
     lines.append(f"\t\t{i(t + '.protobuf.buildfile')} /* SwiftProtobuf in Frameworks */ = {{isa = PBXBuildFile; "
                  f"productRef = {i(t + '.protobuf.product')} /* SwiftProtobuf */; }};")
+for t, path in single_files:
+    lines.append(f"\t\t{i(t + '.file.' + path)} /* {path} in Sources */ = {{isa = PBXBuildFile; fileRef = {i('file.' + path)} /* {path} */; }};")
 lines.append("/* End PBXBuildFile section */\n")
 
 lines.append("/* Begin PBXFileReference section */")
 for t, spec in targets.items():
     lines.append(f"\t\t{i(t + '.product')} /* {spec['product']} */ = {{isa = PBXFileReference; explicitFileType = {spec['file_type']}; "
                  f"includeInIndex = 0; path = {spec['product']}; sourceTree = BUILT_PRODUCTS_DIR; }};")
+for path in sorted({path for _, path in single_files}):
+    lines.append(f"\t\t{i('file.' + path)} /* {path} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; "
+                 f"path = {path}; sourceTree = SOURCE_ROOT; }};")
 lines.append("/* End PBXFileReference section */\n")
 
 lines.append("/* Begin PBXFileSystemSynchronizedRootGroup section */")
@@ -135,8 +161,9 @@ lines.append("/* End PBXFileSystemSynchronizedRootGroup section */\n")
 
 lines.append("/* Begin PBXFrameworksBuildPhase section */")
 for t in targets:
+    linked = f"{i(t + '.protobuf.buildfile')} /* SwiftProtobuf in Frameworks */, " if t in with_protobuf else ""
     lines.append(f"\t\t{i(t + '.frameworks')} /* Frameworks */ = {{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; "
-                 f"files = ({i(t + '.protobuf.buildfile')} /* SwiftProtobuf in Frameworks */, ); runOnlyForDeploymentPostprocessing = 0; }};")
+                 f"files = ({linked}); runOnlyForDeploymentPostprocessing = 0; }};")
 lines.append("/* End PBXFrameworksBuildPhase section */\n")
 
 lines.append("/* Begin PBXGroup section */")
@@ -151,13 +178,14 @@ lines.append("/* End PBXGroup section */\n")
 lines.append("/* Begin PBXNativeTarget section */")
 for t, spec in targets.items():
     groups = "".join(f"\t\t\t\t{i('group.' + g)} /* {g} */,\n" for g in spec["groups"])
+    package = f"\t\t\t\t{i(t + '.protobuf.product')} /* SwiftProtobuf */,\n" if t in with_protobuf else ""
     lines.append(
         f"\t\t{i(t)} /* {t} */ = {{\n\t\t\tisa = PBXNativeTarget;\n"
         f"\t\t\tbuildConfigurationList = {i(t + '.configs')} /* Build configuration list for PBXNativeTarget \"{t}\" */;\n"
         f"\t\t\tbuildPhases = (\n\t\t\t\t{i(t + '.sources')} /* Sources */,\n\t\t\t\t{i(t + '.frameworks')} /* Frameworks */,\n"
         f"\t\t\t\t{i(t + '.resources')} /* Resources */,\n\t\t\t);\n\t\t\tbuildRules = (\n\t\t\t);\n\t\t\tdependencies = (\n\t\t\t);\n"
         f"\t\t\tfileSystemSynchronizedGroups = (\n{groups}\t\t\t);\n\t\t\tname = {t};\n\t\t\tpackageProductDependencies = (\n"
-        f"\t\t\t\t{i(t + '.protobuf.product')} /* SwiftProtobuf */,\n\t\t\t);\n"
+        f"{package}\t\t\t);\n"
         f"\t\t\tproductName = {t};\n\t\t\tproductReference = {i(t + '.product')} /* {spec['product']} */;\n"
         f"\t\t\tproductType = {spec['product_type']};\n\t\t}};")
 lines.append("/* End PBXNativeTarget section */\n")
@@ -184,8 +212,9 @@ lines.append("/* End PBXResourcesBuildPhase section */\n")
 
 lines.append("/* Begin PBXSourcesBuildPhase section */")
 for t in targets:
+    single = "".join(f"{i(t + '.file.' + path)} /* {path} in Sources */, " for owner, path in single_files if owner == t)
     lines.append(f"\t\t{i(t + '.sources')} /* Sources */ = {{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; "
-                 f"files = (); runOnlyForDeploymentPostprocessing = 0; }};")
+                 f"files = ({single}); runOnlyForDeploymentPostprocessing = 0; }};")
 lines.append("/* End PBXSourcesBuildPhase section */\n")
 
 lines.append("/* Begin XCBuildConfiguration section */")
@@ -213,7 +242,7 @@ lines.append(f"\t\t{i('package.protobuf')} /* XCRemoteSwiftPackageReference \"sw
 lines.append("/* End XCRemoteSwiftPackageReference section */\n")
 
 lines.append("/* Begin XCSwiftPackageProductDependency section */")
-for t in targets:
+for t in with_protobuf:
     lines.append(f"\t\t{i(t + '.protobuf.product')} /* SwiftProtobuf */ = {{\n\t\t\tisa = XCSwiftPackageProductDependency;\n"
                  f"\t\t\tpackage = {i('package.protobuf')} /* XCRemoteSwiftPackageReference \"swift-protobuf\" */;\n"
                  f"\t\t\tproductName = SwiftProtobuf;\n\t\t}};")

@@ -2,7 +2,8 @@
 //   - the preview app, "night lines": the dark map, with the 1/2/3 red, A/C/E blue and B/D/F/M orange lines curving
 //     across a black tile and one white train on the red line;
 //   - the sandbox, "blueprint": a drafting sheet, with white track lines on a blue grid, one of them dashed (planned),
-//     a hollow train and a solid one.
+//     a hollow train and a solid one;
+//   - the tests app, "green signal": a signal beside a track, its green lamp lit.
 // The artwork is original (no MTA map), so the icons are kept in the repository.
 //
 // Run from the project's folder after changing a design, then rebuild:
@@ -88,6 +89,28 @@ func drawBlueprint() {
     dot(at(0.78, 0.68), radius: 0.08, fill: .white, ring: .white, ringWidth: 0)
 }
 
+/// The tests app: a signal beside the track, showing green for "all clear".
+func drawSignal() {
+    let black = NSColor(white: 0.043, alpha: 1), off = NSColor(white: 0.24, alpha: 1), green = srgb(0x00933C)
+    black.setFill()
+    NSRect(x: 0, y: 0, width: side, height: side).fill()
+    stroke(track(at(0.22, 0), [(nil, at(0.22, 1))]), green, width: 0.09)
+    dot(at(0.22, 0.74), radius: 0.075, fill: .white, ring: black, ringWidth: 0.02)
+    // The signal's case, its two dark lamps, and the green one with a check mark.
+    let box = NSBezierPath(roundedRect: CGRect(x: 0.42 * side, y: 0.12 * side, width: 0.40 * side, height: 0.76 * side),
+                           xRadius: 0.12 * side, yRadius: 0.12 * side)
+    NSColor(white: 0.13, alpha: 1).setFill()
+    box.fill()
+    stroke(box, NSColor(white: 0.42, alpha: 1), width: 0.018)
+    dot(at(0.62, 0.25), radius: 0.075, fill: off, ring: off, ringWidth: 0)
+    dot(at(0.62, 0.45), radius: 0.075, fill: off, ring: off, ringWidth: 0)
+    dot(at(0.62, 0.70), radius: 0.135, fill: srgb(0x1FBF5B), ring: .white, ringWidth: 0.014)
+    let check = track(at(0.555, 0.705), [(nil, at(0.605, 0.755)), (nil, at(0.69, 0.65))])
+    check.lineCapStyle = .round
+    check.lineJoinStyle = .round
+    stroke(check, .white, width: 0.042)
+}
+
 /// Renders an icon at `pixels` × `pixels` as PNG data.
 func png(pixels: Int, draw: () -> Void) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
@@ -123,3 +146,4 @@ func writeCatalog(app: String, draw: () -> Void) throws {
 
 try writeCatalog(app: "PreviewApp", draw: drawNightLines)
 try writeCatalog(app: "Sandbox", draw: drawBlueprint)
+try writeCatalog(app: "Tests", draw: drawSignal)

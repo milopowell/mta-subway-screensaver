@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Builds the preview app and the sandbox (Release) and installs them in ~/Applications, replacing earlier copies, so
-# Spotlight, Launchpad and the Dock find them. Run it again after any change to the code or the notebook's export.
+# Builds the preview app, the sandbox and the tests app (Release) and installs them in ~/Applications, replacing earlier
+# copies, so Spotlight, Launchpad and the Dock find them. Run it again after any change to the code or the notebook's export.
 #
 #   zsh tools/install_apps.sh      (from the project's folder)
 #
@@ -28,7 +28,7 @@ mkdir -p "$target"
 mkdir -p build && touch build/.metadata_never_index  # keep Spotlight out of the build folder
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-for app in SubwayPreview SubwaySandbox; do
+for app in SubwayPreview SubwaySandbox SubwayTests; do
     xcodebuild -project SubwaySaver.xcodeproj -scheme $app -configuration Release -destination 'platform=macOS' \
         -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages build -quiet
 
@@ -40,6 +40,8 @@ for app in SubwayPreview SubwaySandbox; do
 
     # Stamp the installed copy, then sign it again (changing an app after it's built breaks its signature).
     plutil -replace SubwayBuild -string "$stamp" "$target/$app.app/Contents/Info.plist"
+    # The tests app runs the tests in this folder, so it's told where that is.
+    [[ $app == SubwayTests ]] && plutil -replace SubwayProject -string "${PWD:h}" "$target/$app.app/Contents/Info.plist"
     codesign --force --sign - "$target/$app.app" 2>/dev/null
 
     # macOS should open the installed copy, not the one in the build folder.

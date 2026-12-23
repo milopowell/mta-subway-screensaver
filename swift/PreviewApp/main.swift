@@ -362,7 +362,15 @@ if arguments.contains("--path-audit") {
         print(String(format: "  %@ %@ → %@  %.0f s for %.0f units (%.2f units/s, %@)", g.route, name(g.from), name(g.to),
                      g.end - g.start, g.length, g.length / max(g.end - g.start, 0.01), g.kind.rawValue))
     }
-    exit(0)
+
+    // The verdict (for tools/check.sh and the Subway Tests app). A jump isn't always the app's fault: the feed sometimes
+    // contradicts itself about where a train is, so it's worth a look rather than a failure.
+    print("")
+    print(glides.isEmpty ? "FAIL: no train moved (no internet, or the MTA's feeds are down)" : "PASS: \(glides.count) glides in \(Int(seconds)) seconds")
+    print(offTrack.isEmpty ? "PASS: every glide follows the drawn track" : "FAIL: \(offTrack.count) glides leave the drawn track")
+    print(snaps.isEmpty ? "PASS: no dot jumps or slides sideways" : "WARN: \(snaps.count) jumps or sideways slides")
+    print(odd.isEmpty ? "PASS: every train keeps to its own line, unless it's rerouted" : "PASS: \(odd.count) glides share another line's track, as the map draws them")
+    exit(glides.isEmpty || !offTrack.isEmpty ? 1 : 0)
 }
 
 if let output = value(after: "--picker-snapshot") {
@@ -1236,6 +1244,16 @@ if arguments.contains("--timing-report") {
     print("\nWhere the arrival difference comes from:")
     summary("  MTA prediction (when the glide started) vs actual", predictionError)
     summary("  Dot vs the prediction it aimed for", aimError)
+
+    // The verdict (for tools/check.sh and the Subway Tests app).
+    print("")
+    let all = arrivalError + catchUpArrivalError, sorted = all.sorted()
+    guard !all.isEmpty else { print("FAIL: no arrivals to compare (no internet, or the MTA's feeds are down)"); exit(1) }
+    let median = sorted[all.count / 2], near = all.filter { abs($0) <= 30 }.count * 100 / all.count
+    let good = abs(median) <= 30
+    print(String(format: "%@: the typical dot arrives %.0f s %@ the real train (%d arrivals; the limit is 30 s)", good ? "PASS" : "WARN",
+                 abs(median), median < 0 ? "before" : "after", all.count))
+    print("\(near >= 50 ? "PASS" : "WARN"): \(near)% arrive within 30 s of the real train")
     exit(0)
 }
 
@@ -1406,6 +1424,11 @@ if wantsSnapshot != nil || wantsDump != nil {
         try png.write(to: URL(fileURLWithPath: path))
         print(String(format: "wrote %@ (%.0f×%.0f px, %d trains) in %.0f ms", path, size.width * 2, size.height * 2,
                      placements.filter { $0.placement.point != nil }.count, (CFAbsoluteTimeGetCurrent() - snapStart) * 1000))
+        if arguments.contains("--offline") {  // the verdict (for tools/check.sh and the Subway Tests app): trains run at every hour
+            let trains = placements.filter { $0.placement.point != nil }.count
+            print(trains > 0 ? "PASS: \(trains) trains run from the timetable" : "FAIL: no trains from the timetable")
+            if trains == 0 { exit(1) }
+        }
     }
     if !placements.isEmpty {
         print(String(format: "placed %d trips in %.1f ms", placements.count, placeSeconds * 1000))

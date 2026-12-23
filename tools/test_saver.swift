@@ -5,7 +5,8 @@
 // Build and run (from the project's folder):
 //   swiftc -O tools/test_saver.swift -o /tmp/test_saver
 //   /tmp/test_saver swift/build/DerivedData/Build/Products/Release/SubwaySaver.saver /tmp/saver_test
-// Writes <out>_screen.png and <out>_options.png.
+// Writes <out>_screen.png and <out>_options.png. It ends with PASS or FAIL for each thing it checked, and exit code 1 if any
+// failed.
 //
 // Long run: add --soak SECONDS to keep the saver running that long, printing its memory footprint (as Activity
 // Monitor shows it) and CPU use every minute, then a summary; the other checks run afterwards.
@@ -47,6 +48,7 @@ guard arguments.count >= 3, let bundle = Bundle(path: arguments[1]) else {
     print("usage: test_saver <SubwaySaver.saver> <output prefix> [--soak SECONDS]")
     exit(1)
 }
+setvbuf(stdout, nil, _IOLBF, 0)  // each line as it's printed, even into a file, so a long run can be followed
 let soakSeconds = arguments.firstIndex(of: "--soak").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
 let out = arguments[2]
 _ = NSApplication.shared
@@ -72,7 +74,14 @@ print("started; waiting for the first downloads...")
 _ = run(15)
 let cpuRunning = run(30)
 print(String(format: "CPU while running: %.1f%% of one core", cpuRunning))
-
+/// What was checked, in order: whether it was as it should be, and that in words.
+var verdicts: [(ok: Bool, text: String)] = []
+func check(_ ok: Bool, _ good: String, else bad: String, _ figures: String = "") {
+    verdicts.append((ok, (ok ? good : bad) + figures))
+}
+// About 1% on an M-series Mac. Exactly 0 would mean it never started (or the display is asleep, when it pauses itself).
+check(cpuRunning > 0.05 && cpuRunning < 5, "runs lightly", else: cpuRunning < 5 ? "doesn't seem to be running" : "works the processor too hard",
+      String(format: " (%.1f%% of one core; the limit is 5%%)", cpuRunning))
 
 if let soakSeconds {
     // Sample once a minute: elapsed minutes, memory footprint, CPU over that minute.
@@ -96,6 +105,9 @@ if let soakSeconds {
     let growth = (late.reduce(0, +) / Double(late.count) - early.reduce(0, +) / Double(early.count)) / max(hours, 1e-6)
     print(String(format: "soak: %.1f h; memory first %.1f MB, peak %.1f MB, last %.1f MB; trend %+.1f MB per hour",
                  hours, samples.first!.mb, samples.map(\.mb).max()!, samples.last!.mb, growth))
+    // It moves between about 50 and 62 MB. A leak would carry it well past that, whatever the trend over a short run says.
+    let peak = samples.map(\.mb).max()!
+    check(peak < 120, "memory stays level", else: "memory grows too much", String(format: " (%.0f MB at most; the limit is 120 MB)", peak))
 }
 
 // What it shows: the layer tree (map, trains), then the AppKit-drawn views (next-train board) on top.
@@ -134,8 +146,11 @@ if saver.hasConfigureSheet, let sheet = saver.configureSheet, let view = sheet.c
         writePNG(rep.cgImage!, out + "_options.png")
     }
     print("Options sheet: \(Int(view.fittingSize.width))×\(Int(view.fittingSize.height)) pt")
+    check(true, "has an Options sheet", else: "")
 } else {
-    print("FAIL: no Options sheet")
+    check(false, "", else: "has no Options sheet")
 }
-print(cpuStopped < 0.5 ? "PASS: stops when the screensaver ends" : "FAIL: still busy after 'will stop'")
-exit(0)
+check(cpuStopped < 0.5, "stops when the screensaver ends", else: "keeps working after the screensaver ends",
+      String(format: " (%.2f%% of one core afterwards)", cpuStopped))
+for verdict in verdicts { print((verdict.ok ? "PASS: " : "FAIL: ") + verdict.text) }
+exit(verdicts.allSatisfy(\.ok) ? 0 : 1)

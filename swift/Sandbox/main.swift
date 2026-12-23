@@ -45,7 +45,8 @@ final class SandboxAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// `--check`: runs the pretend feed through the motion planner on a simulated clock, without a window, and prints how
-/// the trains moved (every glide of one 1 train, then totals for 10 random trains with a delay and a jump ahead).
+/// the trains moved (every glide of one 1 train, then totals for 10 random trains with a delay and a jump ahead). It ends
+/// with PASS, or FAIL and exit code 1: no train may fade, and the 1 must reach every station on time without catching up.
 func check() {
     guard let network = try? SubwayNetwork.loadBundled() else { print("network.json isn't bundled"); exit(1) }
     let locator = Locator(network: network)
@@ -85,7 +86,15 @@ func check() {
     ])
     print("10 random trains, 600 s: \(busy.glideLog!.count) glides, \(busy.stats.catchUps) catch-ups, "
           + "\(busy.stats.teleports) fades \(busy.stats.teleportReasons); left on the map: \(busy.counts.moving + busy.counts.stopped)")
-    exit(0)
+
+    let glides = planner.glideLog!, late = glides.map { abs($0.end - $0.predictedArrival) }.max() ?? .infinity
+    let onTime = late <= 20 && planner.stats.catchUps == 0 && planner.stats.teleports == 0
+    print(String(format: "%@ its timetable (%d glides, at most %.0f s off)", onTime ? "PASS: the 1 train keeps to" : "FAIL: the 1 train strays from",
+                 glides.count, late))
+    let smooth = busy.stats.teleports == 0 && !busy.glideLog!.isEmpty
+    print(smooth ? "PASS: 10 random trains glide without fading, one delayed and one jumping ahead"
+          : "FAIL: some of 10 random trains fade instead of gliding (\(busy.stats.teleports))")
+    exit(onTime && smooth ? 0 : 1)
 }
 if CommandLine.arguments.contains("--check") { check() }
 

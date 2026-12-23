@@ -80,8 +80,11 @@ for k in keys:
         dists.append(float(np.hypot(px - sx, py - sy)))
 print(f"trips: Python {len(python_rows)}, Swift {len(swift_rows)}, in only one: {len(missing)}")
 print(f"same category: {same_how} of {len(keys) - len(missing)}")
-print(f"drawn trains compared: {len(dists)}; largest position difference: {max(dists):.4f} map units")
+print(f"drawn trains compared: {len(dists)}; largest position difference: {max(dists, default=0):.4f} map units")
 diff = [(k, python_rows[k][2], swift_rows[k][2]) for k in keys if k not in missing and python_rows[k][2] != swift_rows[k][2]]
 for k, a, b in diff[:10]:
     print("  differs:", k, "python:", a, "| swift:", b)
 print("categories:", dict(Counter(r[2] for r in python_rows.values())))
+agree = not missing and not diff and (not dists or max(dists) < 0.01)
+print("PASS: both place every train the same" if agree else "FAIL: they place some trains differently")
+sys.exit(0 if agree else 1)

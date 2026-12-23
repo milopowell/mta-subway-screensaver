@@ -2,7 +2,7 @@
 # One command from a fresh copy of the project to an installed screensaver:
 #
 #   zsh tools/setup.sh            (from the project's folder: mta-subway-screensaver when downloaded from GitHub)
-#   zsh tools/setup.sh --apps     also install the preview app and the sandbox in ~/Applications
+#   zsh tools/setup.sh --apps     also install the preview app, the sandbox and the tests app in ~/Applications
 #
 # It checks the Mac (macOS 14 or later, Xcode), sets up a private Python environment in .venv (nothing else on the Mac
 # changes), runs the notebook to download the MTA's schedule, map and station list and draw the maps (about 2 minutes),
@@ -78,7 +78,7 @@ zsh tools/install_saver.sh >"$run.saver.log" 2>&1 || {
     fail "the screensaver didn't build (the last lines are above; all of it is in $run.saver.log)."
 }
 if $with_apps; then
-    step "Building and installing the preview app and the sandbox"
+    step "Building and installing the preview app, the sandbox and the tests app"
     zsh tools/install_apps.sh >"$run.apps.log" 2>&1 || {
         tail -15 "$run.apps.log" >&2
         fail "the apps didn't build (the last lines are above; all of it is in $run.apps.log)."
@@ -88,5 +88,5 @@ fi
 step "Done"
 print "Choose Subway in System Settings > Screen Saver. Its Options… button sets your stations, the magnification
 and the appearance."
-$with_apps && print "Subway Preview and Subway Sandbox are in your Applications folder (~/Applications)."
+$with_apps && print "Subway Preview, Subway Sandbox and Subway Tests are in your Applications folder (~/Applications)."
 open "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension" 2>/dev/null || true
