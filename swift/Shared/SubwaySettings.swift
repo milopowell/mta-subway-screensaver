@@ -117,6 +117,12 @@ final class SubwaySettings {
         set { set(newValue, "showsAlerts") }
     }
 
+    /// Whether rain or snow falls over the map while it's raining or snowing in New York (WeatherLayer).
+    var showsWeather: Bool {
+        get { value("showsWeather") as? Bool ?? true }
+        set { set(newValue, "showsWeather") }
+    }
+
     /// How strongly the glass is tinted with the theme's background color: 0 = untinted, 1 = almost solid.
     var boardTint: Double {
         get { value("boardTint") as? Double ?? 0.3 }

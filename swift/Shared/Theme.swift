@@ -34,6 +34,12 @@ struct Theme: Equatable {
         case .parked: return isLight ? NSColor(white: 0.66, alpha: 1) : NSColor(white: 0.38, alpha: 1)
         }
     }
+    /// Falling rain and snow (WeatherLayer): pale on the dark map. On the light one, where white wouldn't show, rain is
+    /// blue-gray and snow a pale ice blue, which shows on the paper and still looks like snow over the lines.
+    func precipitation(snow: Bool) -> NSColor {
+        if isLight { return snow ? NSColor(srgbRed: 0.68, green: 0.78, blue: 0.91, alpha: 1) : NSColor(srgbRed: 0.25, green: 0.38, blue: 0.56, alpha: 1) }
+        return snow ? .white : NSColor(srgbRed: 0.68, green: 0.82, blue: 1, alpha: 1)
+    }
     /// The dot's thin border, which separates it from the line under it.
     var trainBorder: NSColor { isLight ? NSColor(white: 1, alpha: 1) : .black }
     /// A moving dot's glow: white on the dark map; a soft shadow on the light one.

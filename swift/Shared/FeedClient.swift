@@ -111,6 +111,24 @@ enum FeedClient {
         }
     }
 
+    /// What's falling in New York now; nil if no station has a usable report. (About 5 KB. Weather
+    /// changes slowly, so FeedHub fetches it only every few minutes.)
+    static func fetchWeather() async -> Weather? {
+        for station in Weather.stations {
+            var request = URLRequest(url: Weather.url(station: station))
+            request.setValue("SubwayScreensaver/1.0", forHTTPHeaderField: "User-Agent")  // the service asks for a name
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                if let weather = Weather.read(data, now: Date().timeIntervalSince1970) { return weather }
+                NSLog("FeedClient: no usable weather report from %@", station)
+            } catch {
+                NSLog("FeedClient: weather from %@ failed: %@", station, error.localizedDescription)
+            }
+        }
+        return nil
+    }
+
     /// Downloads all feeds and returns every trip in the notebook's feed order. Failed feeds contribute nothing.
     static func fetchAll(settings: SubwayNetwork.Settings) async -> (trips: [Trip], fetchedAt: Double) {
         let (feeds, fetchedAt) = await fetchEach(settings: settings)
@@ -231,6 +249,16 @@ final class FeedHub {
     /// False when the board doesn't show alerts (SubwaySettings.showsAlerts): the alerts feed isn't downloaded.
     var fetchesAlerts = true
     private var alertsFetchedAt = -Double.infinity, alertsTriedAt = -Double.infinity
+    /// What's falling in New York (see `weatherEvery`), drawn over the map.
+    private(set) var weather = Weather.dry
+    /// Seconds between weather downloads, and how long the last good one is kept when downloads fail.
+    var weatherEvery: TimeInterval = 600
+    var weatherRetry: TimeInterval = 120
+    var weatherKeepFor: TimeInterval = 3600
+    /// False when the map doesn't show the weather (SubwaySettings.showsWeather): it isn't downloaded.
+    var fetchesWeather = true
+    private var weatherFetchedAt = -Double.infinity, weatherTriedAt = -Double.infinity
+    private var weatherTask: Task<Void, Never>?
 
     private var handlers: [UUID: Handler] = [:]
     private var task: Task<Void, Never>?
@@ -254,6 +282,9 @@ final class FeedHub {
             task = nil
             latest = nil  // stale by the time anyone subscribes again
             alertsTriedAt = -.infinity  // fetch alerts again on the next start (kept meanwhile, until too old)
+            weatherTask?.cancel()
+            weatherTask = nil
+            weatherTriedAt = -.infinity  // the same for the weather
         }
     }
 
@@ -268,6 +299,24 @@ final class FeedHub {
         return min(backoff, succeeded == 0 ? maxRetryInterval : pollInterval)
     }
 
+    /// Downloads the weather when it's due: every `weatherEvery` seconds, or sooner after a failed try. On its own, so a
+    /// slow weather service never holds up the trains.
+    private func updateWeather(at: Double) {
+        if at - weatherFetchedAt > weatherKeepFor { weather = .dry }  // too old to trust
+        let failed = weatherTriedAt > weatherFetchedAt
+        guard fetchesWeather, weatherTask == nil, at - weatherTriedAt >= (failed ? weatherRetry : weatherEvery) else { return }
+        weatherTriedAt = at
+        weatherTask = Task { [weak self] in
+            let fetched = await FeedClient.fetchWeather()
+            guard let self, !Task.isCancelled else { return }
+            self.weatherTask = nil
+            if let fetched {
+                self.weather = fetched
+                self.weatherFetchedAt = at
+            }
+        }
+    }
+
     private func run(_ settings: SubwayNetwork.Settings) {
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -275,6 +324,7 @@ final class FeedHub {
                 guard let self, !Task.isCancelled else { return }
                 self.latest = (fresh, at)
                 for handler in self.handlers.values { handler(fresh, at) }  // trains first: alerts can wait
+                self.updateWeather(at: at)
                 // Alerts every `alertsEvery` seconds; after a failed try, again a minute later.
                 let alertsFailed = self.alertsTriedAt > self.alertsFetchedAt
                 if self.fetchesAlerts, at - self.alertsTriedAt >= (alertsFailed ? self.alertsRetry : self.alertsEvery) {

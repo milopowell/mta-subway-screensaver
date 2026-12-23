@@ -32,6 +32,9 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
             view.simulatedOutage = Set(CommandLine.arguments[i + 1].split(separator: ",").map(String.init))
         }
         view.simulatedOfflineStart = CommandLine.arguments.contains("--offline")  // as if started without internet
+        if let i = CommandLine.arguments.firstIndex(of: "--weather"), i + 1 < CommandLine.arguments.count {
+            view.weatherOverride = Weather.samples.first { $0.name == CommandLine.arguments[i + 1] }?.weather
+        }
         window.contentView = view
         subwayView = view
         NSApp.mainMenu = makeMenu()  // after the view exists, so the Time-lapse item shows its saved state
@@ -85,6 +88,19 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
         view.settingsChanged()
     }
 
+    @objc private func toggleWeather(_ item: NSMenuItem) {
+        guard let view = subwayView else { return }
+        view.settings.showsWeather.toggle()
+        item.state = view.settings.showsWeather ? .on : .off
+        view.settingsChanged()
+    }
+
+    /// Debug > Weather: the real weather (tag -1), or one of the samples.
+    @objc private func chooseWeather(_ item: NSMenuItem) {
+        subwayView?.weatherOverride = item.tag < 0 ? nil : Weather.samples[item.tag].weather
+        for other in item.menu?.items ?? [] where other.action == item.action { other.state = other === item ? .on : .off }
+    }
+
     @objc private func chooseTint(_ item: NSMenuItem) {
         guard let view = subwayView else { return }
         view.settings.boardTint = Double(item.tag) / 100
@@ -123,6 +139,9 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
         let alerts = viewMenu.addItem(withTitle: "Show Service Alerts", action: #selector(toggleAlerts(_:)), keyEquivalent: "")
         alerts.target = self
         alerts.state = subwayView?.settings.showsAlerts == false ? .off : .on
+        let weather = viewMenu.addItem(withTitle: "Show Rain and Snow", action: #selector(toggleWeather(_:)), keyEquivalent: "")
+        weather.target = self
+        weather.state = subwayView?.settings.showsWeather == false ? .off : .on
         viewMenu.addItem(.separator())
         let fullScreen = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
                                           keyEquivalent: "f")
@@ -171,6 +190,17 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
         lapse.keyEquivalentModifierMask = [.command, .option]
         lapse.target = self
         lapse.state = subwayView?.forceTimeLapse == true ? .on : .off
+        // Rain or snow on a dry day.
+        let sampleItem = debugMenu.addItem(withTitle: "Weather", action: nil, keyEquivalent: "")
+        let sampleMenu = NSMenu(title: "Weather")
+        for (tag, title) in [(-1, "As in New York Now")] + Weather.samples.enumerated().map({ ($0, $1.title) }) {
+            let item = sampleMenu.addItem(withTitle: title, action: #selector(chooseWeather(_:)), keyEquivalent: "")
+            item.tag = tag
+            item.target = self
+            let forced = Weather.samples.firstIndex { $0.weather == subwayView?.weatherOverride } ?? -1
+            item.state = tag == forced ? .on : .off
+        }
+        sampleItem.submenu = sampleMenu
         debugItem.submenu = debugMenu
         return main
     }

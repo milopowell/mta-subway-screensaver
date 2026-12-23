@@ -55,6 +55,8 @@ final class SubwayView: NSView {
     var zoomMinWidth: CGFloat = 300
     /// For snapshots: service alerts to show instead of the shared download loop's (FeedHub.alerts).
     var alertsOverride: [ServiceAlert]?
+    /// For testing on a dry day: weather to show instead of the real one (nil = what's falling in New York).
+    var weatherOverride: Weather?
     /// Burn-in protection, for the screensaver: the whole view moves a few points every few minutes (see `drift`).
     var driftsAgainstBurnIn = false { didSet { needsLayout = true } }
     /// Show the status line (time, counts, data age, CPU): useful in the preview app; off in the screensaver.
@@ -293,6 +295,7 @@ final class SubwayView: NSView {
     func settingsChanged() {
         applyTheme()
         FeedHub.shared.fetchesAlerts = settings.showsAlerts
+        FeedHub.shared.fetchesWeather = settings.showsWeather
         if let boardPlacement { placeBoard(boardPlacement.frame, closeUp: boardPlacement.closeUp) }
         if network != nil { updateBoards(now: Date().timeIntervalSince1970) }  // alerts turned on or off
     }
@@ -388,6 +391,7 @@ final class SubwayView: NSView {
     func start() {
         guard let network, feedSubscription == nil else { return }
         FeedHub.shared.fetchesAlerts = settings.showsAlerts
+        FeedHub.shared.fetchesWeather = settings.showsWeather
         var round = 0
         feedSubscription = FeedHub.shared.subscribe(settings: network.settings) { [weak self] fresh, at in
             guard let self else { return }
@@ -576,6 +580,7 @@ final class SubwayView: NSView {
         feedSubscription = nil
         tickTimer?.invalidate()
         tickTimer = nil
+        for panel in [fullPanel, zoomPanel].compactMap({ $0 }) { panel.show(.dry, animated: true) }  // it would fall forever
     }
 
     /// (Re)starts the update timer at the rate the current mode needs; `updateNow` also updates straight away.
@@ -652,6 +657,10 @@ final class SubwayView: NSView {
         commands += replay ? timeLapse.update(history: history, wall: now) : planner.update(trips: shownTrips, now: now)
         updateModeNote(now: now)
         for panel in shownPanels { panel.apply(commands, animated: animated) }
+        let weather = settings.showsWeather ? weatherOverride ?? FeedHub.shared.weather : .dry
+        for panel in [fullPanel, zoomPanel].compactMap({ $0 }) {  // a hidden panel has none
+            panel.show(panel.root.isHidden ? .dry : weather, animated: animated)
+        }
         if !nextTrains.isHidden, now - boardUpdatedAt >= 0.9 || !animated {
             updateBoards(now: now)
             boardUpdatedAt = now

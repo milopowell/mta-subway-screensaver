@@ -42,6 +42,8 @@ The project uses Xcode's folder-synced groups, so a file added to one of these f
 | `NextTrains.swift` | The next-train board: arrivals per home station, uptown and downtown, and the service alerts for its lines |
 | `AlertTicker.swift` | One line of moving text on the board: all of a station's service alerts |
 | `ServiceAlerts.swift` | The MTA's service alerts (`ServiceAlert`): which routes and stations each is about, when it applies, its main message, and which ones a home station's board lists |
+| `Weather.swift` | What's falling on New York: reads the National Weather Service's station reports (`Weather.read`) |
+| `WeatherLayer.swift` | Draws rain and snow over a map panel, above the map and under the trains |
 | `StationPicker.swift` | The home-station picker: your stations (reorder, remove), search, browse by line, stations by borough (preview app only: a screensaver cannot be clicked) |
 | `RouteSymbols.swift` | Route symbols (colored circles, diamonds for express variants), shared by the picker, the next-train board and the waiting trains' bullets |
 | `SubwaySettings.swift` | Saved choices: home stations (up to 4), layout, magnification, appearance, train board style and tint |
@@ -81,6 +83,7 @@ Preview app options (run the executable inside the app directly):
 - `--replay DIR [--time-lapse --json FILE --follow TRIP]`: replay a recording through the motion (or the time-lapse) and check every move; `--follow` traces one train
 - `--line-runs [--route R --png DIR --trace --json FILE]`: one train along every stop pattern, first station to last, checking every move its dot makes; DIR gets a map per route and a close-up of each problem
 - `--path-audit [--seconds 180]`: run live motion and report off-track glides, jumps, fades, short sideways moves (with what the feed said about each train and why the planner moved it), rerouted hops and slow glides
+- `--weather NAME`: rain or snow over the map whatever the weather, in the window or a snapshot (`light-rain`, `rain`, `heavy-rain`, `light-snow`, `snow`, `heavy-snow`, `sleet`, `dry`)
 - `--picker-snapshot out.png [--home IDs --line ROUTE]`: render the home-station picker
 - `--time-lapse-report [--record 420 --seconds 60]`: record live history, replay it, and check the replay is smooth
 - `--timing-report [--seconds 180]`: compare the dots' station arrivals and departures with the real trains

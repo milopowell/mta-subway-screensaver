@@ -102,7 +102,7 @@ final class StationPickerController: NSViewController, NSTableViewDataSource, NS
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false  // no extra space above the first row
-        scroll.heightAnchor.constraint(equalToConstant: 300).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 272).isActive = true
 
         yoursTitle.font = .systemFont(ofSize: 10, weight: .semibold)
         yoursTitle.textColor = .secondaryLabelColor

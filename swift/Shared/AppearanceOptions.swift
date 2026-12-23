@@ -1,7 +1,7 @@
 import AppKit
 
 /// The appearance settings for the screensaver's Options sheet: dark or light, and how the next-train board is drawn
-/// (glass or solid, and the glass's tint), and whether it lists service alerts. The preview app has the same choices in
+/// (glass or solid, and the glass's tint), whether it lists service alerts, and rain and snow. The preview app has the same choices in
 /// its Appearance and View menus. A change is saved at once and reported through `onChange`.
 final class AppearanceOptionsView: NSStackView {
     private let settings: SubwaySettings
@@ -13,6 +13,8 @@ final class AppearanceOptionsView: NSStackView {
     private let backdropsBox = NSButton(checkboxWithTitle: "Backdrops behind the text (clear glass)", target: nil, action: nil)
     private let alertsBox = NSButton(checkboxWithTitle: "Show service alerts (delays, skipped stops, reroutes)",
                                      target: nil, action: nil)
+    private let weatherBox = NSButton(checkboxWithTitle: "Rain and snow when it's falling in New York",
+                                      target: nil, action: nil)
 
     init(settings: SubwaySettings, onChange: @escaping () -> Void) {
         self.settings = settings
@@ -50,6 +52,10 @@ final class AppearanceOptionsView: NSStackView {
         alertsBox.target = self
         alertsBox.action = #selector(alertsChanged)
         addArrangedSubview(row("Alerts", alertsBox))
+        weatherBox.state = settings.showsWeather ? .on : .off
+        weatherBox.target = self
+        weatherBox.action = #selector(weatherChanged)
+        addArrangedSubview(row("Weather", weatherBox))
         updateTint()
     }
 
@@ -77,6 +83,11 @@ final class AppearanceOptionsView: NSStackView {
 
     @objc private func alertsChanged() {
         settings.showsAlerts = alertsBox.state == .on
+        onChange()
+    }
+
+    @objc private func weatherChanged() {
+        settings.showsWeather = weatherBox.state == .on
         onChange()
     }
 

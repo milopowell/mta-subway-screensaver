@@ -13,6 +13,8 @@ import AppKit
 //       [--board glass|clearGlass|solid]  train board style for this snapshot only (glass itself isn't captured
 //                                        off screen: the board's own drawing, e.g. its text backdrops, is)
 //       [--no-alerts]                    service alerts off for this snapshot only
+//       [--weather NAME]                 rain or snow over the map: light-rain, rain, heavy-rain, light-snow, snow, heavy-snow,
+//                                        sleet or dry (also without --snapshot, for the app's window)
 //   --dump-placements <file.json>        write every trip's placement (feed, trip_id, x, y, how) and quit
 //   Train data for --snapshot / --dump-placements:
 //       --live                           download the feeds now
@@ -1362,6 +1364,11 @@ if wantsSnapshot != nil || wantsDump != nil {
         if let age = value(after: "--outage-age").flatMap(Double.init) { view.simulatedOutageAge = age }
     }
     view.simulatedOfflineStart = arguments.contains("--offline")
+    if let name = value(after: "--weather") {
+        guard let sample = Weather.samples.first(where: { $0.name == name })
+        else { fail("unknown weather \(name); choose from \(Weather.samples.map(\.name).joined(separator: ", "))") }
+        view.weatherOverride = sample.weather
+    }
     if arguments.contains("--live") {  // the board's service alerts too, as the app's download loop would fetch them
         var alerts: [ServiceAlert]?
         let fetched = DispatchSemaphore(value: 0)

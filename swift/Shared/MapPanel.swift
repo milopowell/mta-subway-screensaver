@@ -4,11 +4,12 @@ import QuartzCore
 /// One view of the map: a region of it (`mapRect`) drawn into a rectangle of the screen (`frame`), with its
 /// own trains. The full map and the magnified view are two of these.
 ///
-/// Layers, back to front: map bitmap → trains → outline (optional: marks another panel's region).
+/// Layers, back to front: map bitmap → rain or snow → trains → outline (optional: marks another panel's region).
 /// Trains are drawn by TrainLayers: white dots while moving, smaller gray dots while stopped.
 final class MapPanel {
     let root = CALayer()
     private let mapLayer = CALayer()
+    private let weather = WeatherLayer()
     private let trains = TrainLayers()
     private let outline = CAShapeLayer()
 
@@ -32,7 +33,7 @@ final class MapPanel {
         outline.fillColor = nil
         outline.strokeColor = NSColor(white: 1, alpha: 0.7).cgColor
         outline.lineDashPattern = [4, 3]
-        for layer in [mapLayer, trains.container, outline] { root.addSublayer(layer) }
+        for layer in [mapLayer, weather.container, trains.container, outline] { root.addSublayer(layer) }
     }
 
     /// Colors for a theme (the map itself is `document`).
@@ -60,9 +61,15 @@ final class MapPanel {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         root.frame = frame
-        for layer in [mapLayer, trains.container, outline] { layer.frame = root.bounds }
+        for layer in [mapLayer, weather.container, trains.container, outline] { layer.frame = root.bounds }
         CATransaction.commit()
+        weather.layout(size: root.bounds.size, scale: scale, theme: theme)
         renderMapIfNeeded(scale: scale)
+    }
+
+    /// Shows rain or snow over the map (or neither). Nothing falls with "Reduce motion" on.
+    func show(_ falling: Weather, animated: Bool) {
+        weather.show(reduceMotion ? .dry : falling, animated: animated)
     }
 
     /// Points per map unit at the current zoom.

@@ -122,6 +122,15 @@ Alerts can be turned off: **Show service alerts** in the screensaver's Options s
 
 `FeedHub` downloads the alerts feed (`FeedClient.fetchAlerts`, read by `ServiceAlert` in `swift/Shared/ServiceAlerts.swift`) every 5 minutes, after handing the train feeds to the views (so a slow alerts download never delays the trains), since alerts change slowly and the feed is large. After a failed try it tries again a minute later, and it keeps the last good alerts for up to 30 minutes. The board grows to fit them. In the close-up only the board is resized; in the split layout, the whole view is laid out again. In snapshots, `--live` fetches the alerts too.
 
+### Rain and snow
+
+When it's raining or snowing in New York, it falls over the map too: faint streaks or flakes above the map and under the trains, so a train or its bullet is never covered. There are three amounts of each, light to heavy, and sleet shows some of both. It takes 3 seconds to come and go. With the Mac's **Reduce motion** setting nothing falls.
+
+- **Where it comes from.** The National Weather Service's station report for LaGuardia Airport, which comes every 5 minutes, or Central Park's hourly one when LaGuardia has none (`Weather.swift`). `FeedHub` downloads it every 10 minutes, on its own, so a slow weather service never holds up the trains. The report is read as data, not from its wording: rain, drizzle, snow, sleet and "unknown precipitation" (snow at 1 °C or colder, else rain) count; fog, showers somewhere nearby and snow blown off the ground don't. Reports can take half an hour to be published, so the map can be a little behind the window. A report over 90 minutes old isn't used, and if none can be had for an hour, nothing falls.
+- **How it's drawn** (`WeatherLayer.swift`). Three sheets, the nearer ones larger and faster, each a small picture repeated over the map and drawn once. Core Animation slides them, tilted a little for the wind, by exactly the distance after which the pattern repeats, so there's no seam. The next-train board isn't covered.
+
+Turn it off with **Weather** in the screensaver's Options sheet, or **View > Show Rain and Snow** in the preview app; the weather isn't downloaded then. To see it on a dry day, pick a kind in the preview app's **Debug > Weather** menu, or add `--weather snow` to a snapshot.
+
 ### Scheduled service
 
 A feed with no data left (failed, with nothing held, or held for over 5 minutes) runs from the MTA timetable instead. This happens to every feed when the screensaver starts without internet. `export/schedule.json` (§8 of the notebook, about 1.2 MB) holds the whole timetable compactly: trips that share a route, stops and running times are one group, listed by start time, plus the weekday, Saturday and Sunday calendars and holidays. `Schedule` (in `swift/Shared/Schedule.swift`) describes every train that should be running now as the live feed would describe it: the stops still ahead with their times, standing at a platform or heading for the next one. The motion planner, the map and the next-train board then treat it exactly like a live train. A date outside the timetable's dates (before it starts, or after it runs out) uses the timetable for the same day of the week. Times count from noon minus 12 hours, as GTFS defines them, so they stay right on the days the clocks change. The scheduled trains are rebuilt every 15 seconds rather than every second. Building the trains every second is cheap: measured on 31 October 2026, the preview app used 2.4–2.7% of one core with every line scheduled against 2.1% live, and WindowServer was unchanged (38–42%).
@@ -333,6 +342,7 @@ mta-screensaver/
 | [MTA GTFS static schedule](https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip) | Stations, stopping patterns, scheduled hop times, track shapes | None |
 | [MTA GTFS-Realtime feeds](https://api.mta.info/) (`api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs…`, 8 feeds) | Live trips and predicted arrivals | None |
 | [MTA subway service alerts](https://api.mta.info/) (`…/camsys%2Fsubway-alerts`, GTFS-Realtime) | Delays, suspensions, reroutes, skipped stops and station notices for the next-train board | None |
+| [National Weather Service station reports](https://www.weather.gov/documentation/services-web-api) (`api.weather.gov/stations/KLGA/observations/latest`) | Rain and snow over the map | None |
 | [Official MTA subway map](https://www.mta.info/map/5256) (vector PDF) | The map itself, and where each station sits on it | None |
 | [data.ny.gov MTA Subway Stations](https://data.ny.gov/Transportation/MTA-Subway-Stations/39hk-dx4f) | "Uptown" / "Downtown" labels per station, borough | None |
 
@@ -461,6 +471,7 @@ cd ~/mta-screensaver/swift && APP=build/DerivedData/Build/Products/Release/Subwa
 |---|---|
 | `$APP --snapshot out.png --live` | Renders the full view with live trains to a PNG, without a window |
 | `$APP --snapshot out.png --live --layout closeUp --home 122,A21` | The same, in a given layout and with given home stations (the saved choices are unchanged) |
+| `$APP --snapshot out.png --live --weather snow` | The same with rain or snow, whatever the weather: `light-rain`, `rain`, `heavy-rain`, `light-snow`, `snow`, `heavy-snow`, `sleet` or `dry` (also works without `--snapshot`, for the window) |
 | `$APP --time-lapse-report --record 420 --seconds 60` | Records live history for 7 minutes, replays it, and checks every glide starts where its dot is |
 | `$APP --path-audit --seconds 180` | Runs live motion and reports glides off the drawn track, position jumps, fades, short sideways moves (with what the feed said about each train and why the planner moved it), rerouted hops and the slowest glides |
 | `$APP --path-report out` | Checks the track every hop follows; writes `out.png` with straight hops in red |
@@ -515,6 +526,7 @@ The status line in the preview app shows the train counts and the app's own CPU 
 | train board | Appearance > Train Board, or the Options sheet | Glass | In the close-up, the next-train board sits on Liquid Glass (macOS 26; a frosted blur before), on clear glass (the map shows through unblurred; drawn by the board itself, since Apple's clear glass style looked like regular glass in the screensaver), or on a solid card. In the split layout it is always solid |
 | text backdrops | Appearance > Train Board, or the Options sheet | on | On clear glass, a rounded patch behind the heading, the clock, each station name, the direction labels and each train, so the rest of the board can stay clear |
 | service alerts | View > Show Service Alerts, or the Options sheet | on | The board lists the MTA's alerts for each home station's lines (see Service alerts above); off, it leaves them out and the alerts feed isn't downloaded |
+| rain and snow | View > Show Rain and Snow, or the Options sheet | on | Rain or snow falls over the map while it's raining or snowing in New York (see Rain and snow above); off, the weather isn't downloaded |
 | glass tint | Appearance > Train Board, or the Options sheet (slider) | 30% | How strongly the glass is tinted with the theme's background: lower is more see-through, higher is easier to read over a busy map |
 | `LAND_LIGHT` | `mtamap/style.py` | off-white | Land color of the light map (re-run §8 and rebuild after changing) |
 | time-lapse | Debug menu or `--time-lapse` (testing) | off | Replay of the last 30 minutes at 20 times speed. `speed`, `window` and `minimumHistory` are in `swift/Shared/TimeLapse.swift` |
