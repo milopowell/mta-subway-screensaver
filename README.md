@@ -9,7 +9,7 @@ The project has two halves:
 - **A Python pipeline**, run in Jupyter: `subway_pipeline.ipynb`. It downloads the MTA schedule and map, works out the track geometry, matches every station to its place on the official map, and exports four files: the map as two PDFs (dark and light), a network description (JSON) and the timetable (JSON), which runs lines that have no live data.
 - **A native Swift app**, in `swift/`. It reads those files, downloads the live train feeds every 30 seconds, and animates the trains. It builds three things from the same code: the `.saver` screensaver, a preview app for development, and a sandbox app for sending trains by hand.
 
-The Python side does the heavy, once-in-a-while work. The Swift side does only what has to happen live, so the screensaver uses about 1% of one CPU core.
+The Python side does the heavy, once-in-a-while work. The Swift side does only what has to happen live, so the screensaver uses about 1% of one CPU core (macOS uses more than that to draw it: see [known limitations](#known-limitations-and-risks), item 3).
 
 
 ## Current status
@@ -558,6 +558,16 @@ These are the issues most likely to affect how smoothly the app runs, roughly in
 3. **Network and battery while the screensaver runs.** About 22 MB per hour (17 for the trains, 5 for the alerts) and 1–2% of one core while it shows, and nothing while the display sleeps. On battery, the app could also poll less often.
 
    Memory, measured on 13 November 2026 (`test_saver --soak 3600`, one hour on live data): the screensaver stayed at 53–62 MB (56 on average) with no upward trend, at 1.0–1.6% of one core (1.3% on average), and stopped cleanly afterwards (0.01%). That's a little more memory than on 2 November (47–55 MB), since each train's timeline is kept between downloads, and less CPU (1.6–1.9% then). Apple's screensaver host running it held about 155 MB on 2 November. The preview app held at 61–63 MB in its default window and settled at about 100 MB in a larger one (bigger map images), as measured on 29 October.
+   Drawing the screen costs more than the screensaver's own work, and it counts as macOS's (the WindowServer process), not the screensaver's. Whenever anything moves, macOS puts the whole screen together again, on a 120 Hz display up to 120 times a second. `TrainLayers` keeps this down in two ways: movements and fades run at 30 frames a second (60 for the few fast glides), and trains outside the close-up, most of the city, aren't animated at all. Neither helps much alone, because a single fade at the full rate keeps the whole screen redrawing. Measured on 22 December 2026, full screen on a 14" MacBook Pro (M2 Pro), before and after this change:
+
+   | | WindowServer, % of one core | Chip power (processor, graphics, memory) |
+   |---|---|---|
+   | Close-up | 44% → 15% | 2.2 W → 1.2 W |
+   | Close-up in the rain | 44% → 16% | 3.6 W → 2.1 W |
+   | Split view | 44% → 15% | 2.6 W → 1.2 W |
+   | Close-up with moving alert lines | 45% → 25% | 2.7 W → 2.1 W |
+
+   With no trains at all it is 2% and 0.4 W. A moving alert line runs at 60 frames a second, since text sliding at 30 is harder to read. The power figures come from the chip's own energy counters; the display's backlight isn't included.
 4. **Two copies of the placement rules.** `locate` exists in Python and in Swift. A change to one must be made in the other and checked with `tools/compare_swift_python.py`. The smooth-motion planner, the timetable trains and the route bullets exist only in Swift, by design: the notebook places trains and checks the data, and the app animates them.
 
 

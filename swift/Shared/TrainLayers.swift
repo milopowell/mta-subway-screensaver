@@ -18,8 +18,20 @@ import QuartzCore
 /// and a dot fade into each other in place, each at its own size (`crossFade`). A hop is a
 /// single Core Animation glide along the track (`.travel` commands): the dot moves continuously, speeding
 /// up out of the station and slowing into the next.
+///
+/// **Cheap for the screen.** Whenever anything at all moves, macOS puts the whole screen together again, at up to 120 frames
+/// a second, and that costs far more than the screensaver's own work. So nothing here moves without need: every change
+/// asks for `frames`, a rate at which these slow movements look the same, and trains outside the panel (in the close-up,
+/// most of the city) change place and look at once, unseen. It takes both: a single fade at the full rate, on screen or
+/// off it, makes every other limit pointless, and with 500 trains one is nearly always running.
 final class TrainLayers {
     let container = CALayer()
+    /// Frames a second for the dots' movements and fades. Most glides cover 5 to 40 pixels a second, so at 30 they move
+    /// about a pixel a frame at most.
+    fileprivate static let frames = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+    /// For the few glides faster than `fastPixels` pixels a second (long hops at a high magnification).
+    private static let fastFrames = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    private static let fastPixels: CGFloat = 45
     /// The upper lines' bands (map units) a glide's path passes under (Locator.overpasses): the part of the dot inside
     /// them is hidden, so it slips under the line's black border and comes out the other side.
     var overpasses: (([CGPoint]) -> [CGPath])?
@@ -41,10 +53,27 @@ final class TrainLayers {
         }
     }
 
-    /// Whether a train's bullet breathes: a waiting or parked train shown as its bullet, unless in the time-lapse or
-    /// with Reduce motion on.
+    /// Whether a train's bullet breathes: a waiting or parked train in the panel shown as its bullet, unless in the
+    /// time-lapse or with Reduce motion on.
     private func breathes(_ key: String) -> Bool {
-        looks[key] != .moving && bullets[key] != nil && !simple && !reduceMotion
+        looks[key] != .moving && bullets[key] != nil && !simple && !reduceMotion && layers[key].map { view.contains($0.position) } ?? false
+    }
+
+    /// The part of the container that is seen, with room for a dot's glow or a bullet at the edge.
+    private var view: CGRect { container.bounds.insetBy(dx: -40, dy: -40) }
+
+    /// Whether any of a command can be seen: where the train is now, where it goes, or anything between.
+    private func isSeen(_ command: TrainCommand, toView: (CGPoint) -> CGPoint) -> Bool {
+        let key: String, points: [CGPoint]
+        switch command {
+        case .place(let k, let point, _, _, _): (key, points) = (k, [toView(point)])
+        case .travel(let k, let path, _): (key, points) = (k, path.map(toView))
+        case .remove(let k): (key, points) = (k, [])
+        }
+        if let layer = layers[key], view.contains(layer.presentation()?.position ?? layer.position) { return true }
+        guard let first = points.first else { return false }
+        let box = points.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+        return view.intersects(box.insetBy(dx: -0.5, dy: -0.5))  // (a box without any width intersects nothing)
     }
     /// Colors for the dots (dark or light map).
     var theme: Theme = .dark {
@@ -115,11 +144,12 @@ final class TrainLayers {
             CATransaction.commit()
         }
         for command in commands {
+            let animated = animated && isSeen(command, toView: toView)  // out of sight, everything happens at once
             switch command {
             case .place(let key, let point, let look, let route, let heading):
                 let target = toView(point)
                 var isNew = layers[key] == nil  // fading in: nothing to change from
-                var layer = layers[key] ?? makeLayer(key, at: target, look: look)
+                var layer = layers[key] ?? makeLayer(key, at: target, look: look, fadeIn: animated)
                 let now = layer.presentation()?.position ?? layer.position  // where the dot is on screen
                 if animated, distance(now, target) > TrainLayers.fadeDistance {
                     layer = replace(key, at: target, look: look)  // far: fade out here and in there
@@ -154,7 +184,7 @@ final class TrainLayers {
                 guard let first = path.first else { continue }
                 let points = path.map(toView)
                 var isNew = layers[key] == nil
-                var layer = layers[key] ?? makeLayer(key, at: toView(first), look: .moving)
+                var layer = layers[key] ?? makeLayer(key, at: toView(first), look: .moving, fadeIn: animated)
                 let now = layer.presentation()?.position ?? layer.position
                 if animated, distance(now, points[0]) > TrainLayers.fadeDistance {
                     layer = replace(key, at: points[0], look: .moving)  // far from the glide's start: fade across
@@ -179,6 +209,9 @@ final class TrainLayers {
                 glide.calculationMode = .paced  // even spacing along the track's length…
                 glide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)  // …with gentle start and stop
                 glide.duration = duration
+                // About 1.6 times its average speed in the middle, where easing in and out makes it fastest.
+                let fastest = Polyline(points).length * 1.6 / CGFloat(max(duration, 0.1)) * scale
+                glide.preferredFrameRateRange = simple || fastest > TrainLayers.fastPixels ? TrainLayers.fastFrames : TrainLayers.frames
                 layer.add(glide, forKey: "travel")
 
                 // Under an overpass: a mask hides the part of the dot inside the upper lines' bands. The bands stay put
@@ -210,6 +243,7 @@ final class TrainLayers {
                     move.calculationMode = .paced
                     move.timingFunction = glide.timingFunction
                     move.duration = duration
+                    move.preferredFrameRateRange = glide.preferredFrameRateRange  // in step with the dot
                     mask.add(move, forKey: "follow")
                 } else {
                     layer.mask = nil
@@ -220,7 +254,7 @@ final class TrainLayers {
                 bullets[key] = nil
                 headings[key] = nil
                 guard let layer = layers.removeValue(forKey: key) else { continue }
-                fadeOut(layer)
+                if animated { fadeOut(layer) } else { layer.removeFromSuperlayer() }
             }
         }
     }
@@ -250,7 +284,7 @@ final class TrainLayers {
             fadeOut(old)
         }
         looks[key] = nil
-        return makeLayer(key, at: position, look: look)
+        return makeLayer(key, at: position, look: look, fadeIn: true)
     }
 
     /// Removes every marker at once (before re-creating them, e.g. after a resize).
@@ -264,8 +298,9 @@ final class TrainLayers {
 
     // ---- Appearance ----
 
-    private func makeLayer(_ key: String, at position: CGPoint, look: TrainLook) -> CALayer {
-        let layer = CALayer()
+    private func makeLayer(_ key: String, at position: CGPoint, look: TrainLook, fadeIn: Bool) -> CALayer {
+        let fadesIn = fadeIn && self.fadesIn
+        let layer = DotLayer()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         size(layer, look, key: key)
@@ -431,12 +466,14 @@ final class TrainLayers {
         out.fromValue = now.opacity  // from wherever a breath had it
         out.toValue = 0
         out.duration = morphSeconds
+        out.preferredFrameRateRange = TrainLayers.frames
         old.add(out, forKey: "crossfade")
         let into = CABasicAnimation(keyPath: "opacity")
         into.fromValue = 0
         into.toValue = 1
         into.duration = morphSeconds
         into.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        into.preferredFrameRateRange = TrainLayers.frames
         layer.add(into, forKey: "crossfade")
         CATransaction.commit()
     }
@@ -479,5 +516,16 @@ final class TrainLayers {
         let now = layer.convertTime(CACurrentMediaTime(), from: nil)
         breath.beginTime = (now / TrainLayers.breathSeconds).rounded(.down) * TrainLayers.breathSeconds
         layer.add(breath, forKey: "breathe")
+    }
+}
+
+/// A dot's layer. When one of its properties is set, it changes as Core Animation would have it (over the CATransaction's
+/// duration), only at TrainLayers' frame rate instead of the display's.
+private final class DotLayer: CALayer {
+    override func action(forKey event: String) -> CAAction? {
+        let action = super.action(forKey: event)
+        guard let change = (action as? CAAnimation)?.copy() as? CAAnimation else { return action }
+        change.preferredFrameRateRange = TrainLayers.frames
+        return change
     }
 }
