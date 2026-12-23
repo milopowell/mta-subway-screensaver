@@ -17,15 +17,29 @@ struct StationBoard {
     /// Routes with a train coming (what's running now), in a stable order.
     var routesNow: [String] { Array(Set((north + south).map(\.route))).sorted() }
 
+    /// The routes with a train due at `station` in the next half hour. All of them, not only the few the board lists: a line
+    /// with a train every 20 minutes would keep dropping off that list, and its alerts with it, and coming back.
+    static func comingRoutes(station: String, trips: [Trip], network: SubwayNetwork, now: Double) -> Set<String> {
+        let platforms = [station + "N", station + "S"]
+        var routes = Set<String>()
+        for trip in trips where !routes.contains(trip.routeID) {
+            guard let first = trip.upcoming.first, first.time >= now - network.settings.staleAfterS else { continue }  // a leftover
+            if trip.upcoming.contains(where: { platforms.contains($0.stop) && (now - 30...now + 1800).contains($0.time) }) {
+                routes.insert(trip.routeID)
+            }
+        }
+        return routes
+    }
+
     /// Builds the board from live trips: trains whose upcoming stops include this station's N or S platform.
     ///
     /// - Parameters:
     ///   - perDirection: how many trains to list each way.
     ///   - now: unix time "now".
-    ///   - scheduled: the routes the timetable has stopping here around now (nil without a timetable); with the trains
-    ///     coming, which whole-line alerts apply (ServiceAlert.isRelevant).
+    ///   - serving: the routes stopping here around now, from the timetable and the trains coming (nil if unknown): which
+    ///     whole-line alerts apply (ServiceAlert.isRelevant).
     static func make(station: String, trips: [Trip], network: SubwayNetwork, now: Double,
-                     perDirection: Int = 3, alerts: [ServiceAlert] = [], scheduled: Set<String>? = nil) -> StationBoard? {
+                     perDirection: Int = 3, alerts: [ServiceAlert] = [], serving: Set<String>? = nil) -> StationBoard? {
         guard let info = network.stations[station] else { return nil }
         func arrivals(platform: String) -> [Arrival] {
             var out: [Arrival] = []
@@ -40,7 +54,6 @@ struct StationBoard {
         }
         var board = StationBoard(station: station, name: info.name, northLabel: info.northLabel, southLabel: info.southLabel,
                                  north: arrivals(platform: station + "N"), south: arrivals(platform: station + "S"))
-        let serving = scheduled?.union(board.routesNow)
         let relevant = alerts.filter { $0.isRelevant(to: station, network: network, now: now, servingNow: serving) }
         let ordered = relevant.filter { !$0.stations.isEmpty } + relevant.filter { $0.stations.isEmpty }
         var texts: [String] = []
@@ -83,6 +96,8 @@ final class NextTrainsView: NSView {
     var showsAlerts = true { didSet { needsDisplay = true; updateTickers() } }
     /// The alert lines on the board, by station.
     private var tickers: [String: AlertTicker] = [:]
+    /// When the alert lines next slide, and when the last slide ends (Core Animation's clock).
+    private var nextSlide = 0.0, slideEnds = 0.0
     /// Screen pixels per point, and the Mac's "Reduce motion" setting, for the moving text.
     var scale: CGFloat = 2 { didSet { updateTickers() } }
     var reduceMotion = false { didSet { updateTickers() } }
@@ -142,8 +157,11 @@ final class NextTrainsView: NSView {
 
     /// Puts an alert line at each station that has alerts. The boards are set again every second, so a line whose
     /// text and size haven't changed is left alone (AlertTicker.Content) and moves on undisturbed.
+    ///
+    /// The lines that don't fit all slide at the same time, then all rest: one line moving costs the screen as much as four.
+    /// The boards' updates start each slide, so there is no timer to stop, and nothing moves once they stop.
     private func updateTickers() {
-        let unit = NextTrainsView.unit(forWidth: bounds.width)
+        let unit = NextTrainsView.unit(forWidth: bounds.width), now = CACurrentMediaTime()
         var unused = tickers
         for (board, frame) in alertLines() {
             let ticker = tickers[board.station] ?? AlertTicker(frame: frame)
@@ -151,13 +169,18 @@ final class NextTrainsView: NSView {
             unused[board.station] = nil
             if ticker.superview == nil { addSubview(ticker) }
             if ticker.frame != frame { ticker.frame = frame }
-            ticker.show(.init(alerts: board.alerts, size: frame.size, unit: unit, theme: theme, scale: scale, reduceMotion: reduceMotion)) {
+            let isNew = ticker.show(.init(alerts: board.alerts, size: frame.size, unit: unit, theme: theme, scale: scale, reduceMotion: reduceMotion)) {
                 alertText($0, unit: unit)
             }
+            if isNew { nextSlide = max(slideEnds, now + AlertTicker.holdSeconds) }  // soon, but not in the middle of the others' slide
         }
         for (station, ticker) in unused {
             ticker.removeFromSuperview()
             tickers[station] = nil
+        }
+        if now >= nextSlide, !tickers.isEmpty {
+            slideEnds = now + (tickers.values.map { $0.slide() }.max() ?? 0)
+            nextSlide = slideEnds + AlertTicker.restSeconds
         }
     }
 

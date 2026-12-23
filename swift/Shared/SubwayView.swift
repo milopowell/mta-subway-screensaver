@@ -124,6 +124,8 @@ final class SubwayView: NSView {
     /// Per home station: the routes the timetable has stopping there within half an hour of `at` (for its alerts),
     /// looked up again every 5 minutes.
     private var scheduledRoutes: [String: (at: Double, routes: Set<String>)] = [:]
+    /// When each line was last known to serve each home station (station → route → time), for the same alerts.
+    private var servedAt: [String: [String: Double]] = [:]
     private var fetchedAt: Double = 0
     private var tickTimer: Timer?
     /// This view's subscription to the shared downloads (FeedHub), while started.
@@ -699,17 +701,21 @@ final class SubwayView: NSView {
         nextTrains.time = Date(timeIntervalSince1970: now)
         let alerts = settings.showsAlerts ? alertsOverride ?? FeedHub.shared.alerts : []
         let boards = settings.homeStations.compactMap { station -> StationBoard? in
-            var scheduled: Set<String>?
+            var serving: Set<String>?
             if let schedule, !alerts.isEmpty {
-                if let cached = scheduledRoutes[station], abs(now - cached.at) < 300 {
-                    scheduled = cached.routes
-                } else {
-                    scheduled = schedule.routes(stoppingAt: station, from: now - 1800, to: now + 1800)
-                    scheduledRoutes[station] = (now, scheduled!)
+                if scheduledRoutes[station].map({ abs(now - $0.at) >= 300 }) ?? true {
+                    scheduledRoutes[station] = (now, schedule.routes(stoppingAt: station, from: now - 1800, to: now + 1800))
                 }
+                // The lines that serve it now, and any that did in the last 15 minutes: a line at the edge of its hours, or one
+                // sent another way, comes and goes in the predictions, and its alert would blink on and off with it.
+                let current = scheduledRoutes[station]!.routes
+                    .union(StationBoard.comingRoutes(station: station, trips: shownTrips, network: network, now: now))
+                for route in current { servedAt[station, default: [:]][route] = now }
+                servedAt[station] = servedAt[station]?.filter { (0..<900).contains(now - $0.value) }
+                serving = servedAt[station].map { Set($0.keys) } ?? []
             }
             return StationBoard.make(station: station, trips: shownTrips, network: network, now: now,
-                                     perDirection: nextTrains.perDirection, alerts: alerts, scheduled: scheduled)
+                                     perDirection: nextTrains.perDirection, alerts: alerts, serving: serving)
         }
         // New or cleared alerts change the board's height: lay it out again.
         let alertsChanged = boards.map(\.alerts) != nextTrains.boards.map(\.alerts)

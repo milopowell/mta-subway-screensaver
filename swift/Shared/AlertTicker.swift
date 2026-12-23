@@ -1,11 +1,14 @@
 import AppKit
 import QuartzCore
 
-/// One line of moving text: a station's service alerts on the next-train board (NextTrainsView). It holds still at the start, slides along until every alert has passed, and begins again; a text
-/// that fits just stays put. With the Mac's "Reduce motion" setting it steps along a page at a time instead of sliding.
+/// One line of moving text: a station's service alerts on the next-train board (NextTrainsView). It shows the start of the
+/// text; now and then the board has it slide along once (`slide`) until every alert has passed and the start is back. A
+/// text that fits just stays put. With the Mac's "Reduce motion" setting it steps along a page at a time instead.
 ///
 /// Each alert is drawn once, into an image; Core Animation then slides the images, so the app itself does no work while
-/// the text moves (as with the trains' glides, TrainLayers).
+/// the text moves (as with the trains' glides, TrainLayers). But macOS puts the whole screen together again for every
+/// step, 60 times a second, so the text rests much of the time (`restSeconds`), and each slide is an animation of its
+/// own that ends: one that only held still would keep the screen redrawing.
 final class AlertTicker: NSView {
     /// What it shows and how: the same again changes nothing, so the text doesn't start over at every update of the board.
     struct Content: Equatable {
@@ -19,7 +22,8 @@ final class AlertTicker: NSView {
     private(set) var content: Content?
 
     // ---- Timing and spacing (lengths in the board's units, NextTrainsView.unit) ----
-    private static let holdSeconds = 3.0  // still at the start of each round, to begin reading
+    static let holdSeconds = 3.0  // new text stands still this long before its first slide, to begin reading
+    static let restSeconds = 30.0  // from the end of one slide to the start of the next
     private static let speed: CGFloat = 2.8  // units a second: about 7 letters, an easy pace across a room
     private static let pageSeconds = 6.0  // with Reduce motion: each page
     private static let gap: CGFloat = 2.5  // between two alerts, with a dot in the middle
@@ -27,6 +31,8 @@ final class AlertTicker: NSView {
 
     /// The opening the text is seen through (its mask fades both ends), and the long strip that slides behind it.
     private let opening = CALayer(), strip = CALayer()
+    /// One slide past every alert, ready to run; nil for a text that fits.
+    private var passing: CAAnimation?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -41,10 +47,12 @@ final class AlertTicker: NSView {
         fatalError("AlertTicker is created in code only")
     }
 
-    /// Shows `content`; `draw` gives an alert's text, ready to draw (route symbols and all).
-    func show(_ content: Content, draw: (String) -> NSAttributedString) {
-        guard content != self.content else { return }
+    /// Shows `content` from its start; `draw` gives an alert's text, ready to draw (route symbols and all).
+    /// - Returns: whether this is something new (the same again changes nothing).
+    func show(_ content: Content, draw: (String) -> NSAttributedString) -> Bool {
+        guard content != self.content else { return false }
         self.content = content
+        passing = nil
         let unit = content.unit, height = content.size.height, scale = content.scale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -60,7 +68,7 @@ final class AlertTicker: NSView {
         let gap = unit * AlertTicker.gap
         let round = pieces.reduce(0) { $0 + $1.width + gap }  // one round: every alert and the gap after it
         // The alerts, then again as often as it takes to fill the line behind the last one: when the strip has moved by one
-        // round it looks just as it did at the start, so it can begin again unnoticed.
+        // round it looks just as it did at the start, where it goes back to, unnoticed.
         let copies = fits ? 1 : 1 + Int((content.size.width / max(round, 1)).rounded(.up))
         var x: CGFloat = 0
         for _ in 0..<copies {
@@ -82,7 +90,7 @@ final class AlertTicker: NSView {
         }
         strip.position = CGPoint(x: start, y: 0)
         opening.mask = fits ? nil : AlertTicker.fadedEnds(size: content.size, fade: unit * AlertTicker.fade)
-        guard !fits, round > 0 else { return }
+        guard !fits, round > 0 else { return true }
 
         let move = CAKeyframeAnimation(keyPath: "position.x")
         if content.reduceMotion {
@@ -91,16 +99,22 @@ final class AlertTicker: NSView {
             move.values = (0..<pages).map { start - CGFloat($0) * page }
             move.calculationMode = .discrete
             move.duration = Double(pages) * AlertTicker.pageSeconds
+            move.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)  // a step every few seconds
         } else {
-            let sliding = Double(round / (unit * AlertTicker.speed))
-            move.duration = AlertTicker.holdSeconds + sliding
-            move.values = [start, start, start - round]
-            move.keyTimes = [0, NSNumber(value: AlertTicker.holdSeconds / move.duration), 1]
+            move.values = [start, start - round]
+            move.duration = Double(round / (unit * AlertTicker.speed))
             move.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         }
-        move.repeatCount = .infinity
-        move.isRemovedOnCompletion = false
-        strip.add(move, forKey: "slide")
+        passing = move
+        return true
+    }
+
+    /// Slides past every alert once, ending where it began.
+    /// - Returns: how long that takes, in seconds (0 for a text that fits, which stays put).
+    func slide() -> Double {
+        guard let passing else { return 0 }
+        strip.add(passing, forKey: "slide")
+        return passing.duration
     }
 
     /// Text drawn on one line, as an image `height` points tall.
