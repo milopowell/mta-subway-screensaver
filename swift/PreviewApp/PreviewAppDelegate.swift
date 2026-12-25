@@ -74,13 +74,6 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
         view.settingsChanged()
     }
 
-    @objc private func toggleBackdrops(_ item: NSMenuItem) {
-        guard let view = subwayView else { return }
-        view.settings.boardBackdrops.toggle()
-        item.state = view.settings.boardBackdrops ? .on : .off
-        view.settingsChanged()
-    }
-
     @objc private func toggleAlerts(_ item: NSMenuItem) {
         guard let view = subwayView else { return }
         view.settings.showsAlerts.toggle()
@@ -168,10 +161,6 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
             item.target = self
             item.state = subwayView?.settings.boardStyle == style ? .on : .off
         }
-        let backdrops = boardMenu.addItem(withTitle: "Backdrops Behind Text (Clear Glass)", action: #selector(toggleBackdrops(_:)),
-                                          keyEquivalent: "")
-        backdrops.target = self
-        backdrops.state = subwayView?.settings.boardBackdrops == true ? .on : .off
         boardMenu.addItem(.separator())
         for percent in Self.tints {
             let item = boardMenu.addItem(withTitle: "Glass Tint \(percent)%", action: #selector(chooseTint(_:)), keyEquivalent: "")

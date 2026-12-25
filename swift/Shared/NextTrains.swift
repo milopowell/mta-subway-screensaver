@@ -75,10 +75,6 @@ final class NextTrainsView: NSView {
     var theme: Theme = .dark { didSet { needsDisplay = true; updateTickers() } }
     /// How opaque the board's own background is: 1 normally, less when it sits on glass (SubwayView.placeBoard).
     var backgroundAlpha: CGFloat = 1 { didSet { needsDisplay = true } }
-    /// Draws a rounded patch of the theme's background behind each piece of text (the "NEXT TRAINS" heading, the clock,
-    /// each station's name and route symbols, the direction labels, each train's symbol and minutes), so they stay
-    /// readable on clear glass while the rest of the board stays see-through.
-    var textBackdrops = false { didSet { needsDisplay = true } }
     /// The time shown at the top right of the board (set with each update).
     var time = Date() { didSet { needsDisplay = true } }
     private static let clockFormat: DateFormatter = {
@@ -200,15 +196,12 @@ final class NextTrainsView: NSView {
         let pad = unit
         var y = pad * 0.6
 
-        backdrop(CGRect(x: pad, y: y + unit * 0.45, width: measure("NEXT TRAINS", size: unit * 0.75, weight: .semibold),
-                        height: unit * 0.75), unit: unit)
         text("NEXT TRAINS", at: CGPoint(x: pad, y: y + unit * 0.35), size: unit * 0.75, color: theme.secondaryInk, weight: .semibold)
         // The clock, right-aligned on the same line; digits of equal width so it doesn't shift as it changes.
         let clock = NSAttributedString(string: Self.clockFormat.string(from: time), attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: unit * 1.3, weight: .semibold), .foregroundColor: theme.ink,
         ])
         let clockX = bounds.width - pad - clock.size().width
-        backdrop(CGRect(x: clockX, y: y - unit * 0.1, width: clock.size().width, height: unit * 1.55), unit: unit)
         clock.draw(at: CGPoint(x: clockX, y: y - unit * 0.1))
         y += unit * 1.8
         if boards.isEmpty {
@@ -232,9 +225,6 @@ final class NextTrainsView: NSView {
                 nameSize *= 0.96
             }
             nameSize = max(nameSize, full * 0.5)
-            let nameWidth = min(measure(board.name, size: nameSize, weight: .bold), room)
-            backdrop(CGRect(x: pad, y: y + unit * 0.25, width: nameWidth + unit * 0.5 + CGFloat(symbols.count) * unit * 1.5 - unit * 0.2,
-                            height: unit * 1.3), unit: unit)
             var x = pad + text(board.name, at: CGPoint(x: pad, y: y + (full - nameSize) * 0.6), size: nameSize, weight: .bold,
                                maxWidth: room) + unit * 0.5
             for route in symbols {
@@ -243,7 +233,7 @@ final class NextTrainsView: NSView {
             y += unit * NextTrainsView.nameRow
             // Service alerts for this station's lines, under its name.
             if hasAlertLine(board) {
-                // Only the warning sign (and the patch behind the line): the text is an AlertTicker on top.
+                // Only the warning sign: the text is an AlertTicker on top.
                 drawAlertLine(drawsMovingText ? board.alerts.joined(separator: "   •   ") : nil, at: y, unit: unit, pad: pad)
                 y += unit * (NextTrainsView.alertLine + NextTrainsView.alertGap)
             }
@@ -251,8 +241,6 @@ final class NextTrainsView: NSView {
             for (column, (label, arrivals)) in [(board.northLabel, board.north), (board.southLabel, board.south)].enumerated() {
                 let left = pad + CGFloat(column) * (columnWidth + pad)
                 var rowY = y
-                let labelWidth = min(measure(label.uppercased(), size: unit * 0.75, weight: .semibold), columnWidth)
-                backdrop(CGRect(x: left, y: rowY + unit * 0.1, width: labelWidth, height: unit * 0.75), unit: unit)
                 text(label.uppercased(), at: CGPoint(x: left, y: rowY), size: unit * 0.75, color: theme.secondaryInk, weight: .semibold,
                      maxWidth: columnWidth)
                 rowY += unit * NextTrainsView.labelRow
@@ -262,10 +250,6 @@ final class NextTrainsView: NSView {
                 for arrival in arrivals.prefix(perDirection) {
                     let diameter = unit * 1.6
                     let number = "\(Int(arrival.minutes.rounded()))"
-                    let words = arrival.minutes < 0.5 ? measure("now", size: unit * 1.45, weight: .semibold)
-                        : measure(number, size: unit * 1.45, weight: .semibold) + unit * 0.25
-                            + measure("min", size: unit * 0.85, weight: .regular)
-                    backdrop(CGRect(x: left, y: rowY + unit * 0.15, width: diameter + unit * 0.5 + words, height: diameter), unit: unit)
                     bullet(arrival.route, center: CGPoint(x: left + diameter / 2, y: rowY + unit * 0.95), diameter: diameter)
                     // The number large, "min" smaller beside it; "now" for a train arriving now.
                     let textX = left + diameter + unit * 0.5
@@ -329,7 +313,6 @@ final class NextTrainsView: NSView {
         let height = unit * NextTrainsView.alertLine
         let left = pad + unit * NextTrainsView.alertIndent
         let available = bounds.width - pad - left
-        backdrop(CGRect(x: pad, y: y + unit * 0.1, width: bounds.width - 2 * pad, height: height - unit * 0.2), unit: unit)
         // The warning sign: a yellow triangle with a dark "!", like the MTA's.
         let s = unit * 0.95, top = y + unit * 0.12
         let triangle = NSBezierPath()
@@ -364,16 +347,6 @@ final class NextTrainsView: NSView {
         attributed.draw(with: CGRect(x: point.x, y: point.y, width: width, height: size * 1.4),
                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         return width
-    }
-
-    /// A rounded patch of the theme's background around `content` (when `textBackdrops` is on).
-    private func backdrop(_ content: CGRect, unit: CGFloat) {
-        guard textBackdrops else { return }
-        // Padding small enough that neighboring patches (a station name and the direction labels under it, two train
-        // rows) keep a visible gap between them.
-        let rect = content.insetBy(dx: -unit * 0.35, dy: -unit * 0.15)
-        theme.background.withAlphaComponent(theme.isLight ? 0.75 : 0.65).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: min(unit * 0.55, rect.height / 2), yRadius: min(unit * 0.55, rect.height / 2)).fill()
     }
 
     private func measure(_ string: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {

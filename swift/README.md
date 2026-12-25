@@ -71,7 +71,7 @@ Preview app options (run the executable inside the app directly):
 - `--fullscreen`: start in full screen (Control-Command-F toggles it, Command-Q quits)
 - `--snapshot out.png [--width 1512 --height 982]`: render the view to a PNG and quit, without a window
 - `--home ID,ID`, `--layout split|closeUp` and `--magnification M`: home stations, layout and magnification for a snapshot only
-- `--appearance dark|light|system|timeOfDay` and `--board glass|clearGlass|solid`: appearance and train board style for a snapshot only (the glass itself isn't captured off screen; the board's own drawing is)
+- `--appearance dark|light|system|timeOfDay` and `--board glass|solid`: appearance and train board style for a snapshot only (the glass itself isn't captured off screen; the board's own drawing is)
 - `--dump-placements out.json`: write every trip's placement (feed, trip_id, x, y, how) and quit
 - train data for those two: `--live` (download now), or `--feeds-dir DIR --now UNIXTIME` (saved feeds `DIR/<feed>.pb`)
 - `--plan-report [--seconds 90]`: run the motion planner on live data and report how trains move

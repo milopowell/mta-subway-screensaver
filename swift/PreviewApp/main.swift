@@ -10,8 +10,8 @@ import AppKit
 //       [--layout split|closeUp]         layout for this snapshot only
 //       [--magnification M]              magnification (2, 3, 4, 6, 8; omit = Fit stations) for this snapshot only
 //       [--appearance dark|light|system|timeOfDay]  appearance for this snapshot only
-//       [--board glass|clearGlass|solid]  train board style for this snapshot only (glass itself isn't captured
-//                                        off screen: the board's own drawing, e.g. its text backdrops, is)
+//       [--board glass|solid]            train board style for this snapshot only (the glass isn't captured off screen, only
+//                                        what's drawn on it)
 //       [--no-alerts]                    service alerts off for this snapshot only
 //       [--weather NAME]                 rain or snow over the map: light-rain, rain, heavy-rain, light-snow, snow, heavy-snow,
 //                                        sleet or dry (also without --snapshot, for the app's window)

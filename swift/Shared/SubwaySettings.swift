@@ -37,13 +37,11 @@ final class SubwaySettings {
     /// How the next-train board is drawn in the close-up, where it floats over the map.
     enum BoardStyle: String, CaseIterable {
         case glass  // Liquid Glass (macOS 26; a frosted blur before): the map shows through, blurred
-        case clearGlass  // see-through: the map shows unblurred, under the tint and the text backdrops
         case solid  // an opaque card in the theme's background color
 
         var title: String {
             switch self {
             case .glass: return "Glass"
-            case .clearGlass: return "Clear glass"
             case .solid: return "Solid"
             }
         }
@@ -103,12 +101,6 @@ final class SubwaySettings {
     var boardStyle: BoardStyle {
         get { (value("boardStyle") as? String).flatMap(BoardStyle.init) ?? .glass }
         set { set(newValue.rawValue, "boardStyle") }
-    }
-
-    /// On clear glass: a backdrop behind each piece of information only (NextTrainsView.textBackdrops).
-    var boardBackdrops: Bool {
-        get { value("boardBackdrops") as? Bool ?? true }
-        set { set(newValue, "boardBackdrops") }
     }
 
     /// Whether the next-train board lists service alerts for the home stations' lines (delays, skipped stops, reroutes).

@@ -10,7 +10,6 @@ final class AppearanceOptionsView: NSStackView {
     private let boardPopup = NSPopUpButton()
     private let tintSlider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
     private let tintLabel = NSTextField(labelWithString: "")
-    private let backdropsBox = NSButton(checkboxWithTitle: "Backdrops behind the text (clear glass)", target: nil, action: nil)
     private let alertsBox = NSButton(checkboxWithTitle: "Show service alerts (delays, skipped stops, reroutes)",
                                      target: nil, action: nil)
     private let weatherBox = NSButton(checkboxWithTitle: "Rain and snow when it's falling in New York",
@@ -44,10 +43,6 @@ final class AppearanceOptionsView: NSStackView {
         tintSlider.widthAnchor.constraint(equalToConstant: 180).isActive = true
         tintLabel.widthAnchor.constraint(equalToConstant: 40).isActive = true
         addArrangedSubview(row("Glass tint", NSStackView(views: [tintSlider, tintLabel])))
-        backdropsBox.state = settings.boardBackdrops ? .on : .off
-        backdropsBox.target = self
-        backdropsBox.action = #selector(backdropsChanged)
-        addArrangedSubview(row("", backdropsBox))
         alertsBox.state = settings.showsAlerts ? .on : .off
         alertsBox.target = self
         alertsBox.action = #selector(alertsChanged)
@@ -69,16 +64,10 @@ final class AppearanceOptionsView: NSStackView {
         return NSStackView(views: [label, control])
     }
 
-    /// The tint only matters on glass, and the backdrops on clear glass: show the tint's value, and dim what doesn't apply.
+    /// Shows the tint's value; the tint only matters on glass.
     private func updateTint() {
         tintLabel.stringValue = "\(Int(tintSlider.doubleValue.rounded()))%"
         tintSlider.isEnabled = settings.boardStyle != .solid
-        backdropsBox.isEnabled = settings.boardStyle == .clearGlass
-    }
-
-    @objc private func backdropsChanged() {
-        settings.boardBackdrops = backdropsBox.state == .on
-        onChange()
     }
 
     @objc private func alertsChanged() {

@@ -80,7 +80,7 @@ final class SubwayView: NSView {
     private var fullPanel: MapPanel?
     private var zoomPanel: MapPanel?
     private let nextTrains = NextTrainsView()
-    /// The glass the board sits on in the close-up (Board: Glass or Clear glass), holding the board; nil when solid.
+    /// The glass the board sits on in the close-up (Board: Glass), holding the board; nil when solid.
     private var boardGlass: NSView?
     /// Where layout() last put the board, so a change of board style or tint can re-place it without a full layout.
     private var boardPlacement: (frame: CGRect, closeUp: Bool)?
@@ -307,10 +307,6 @@ final class SubwayView: NSView {
     /// Puts the next-train board at `frame`, on glass or on its own background as the Board setting says. Glass is for
     /// the close-up only, where the board floats over the map; in the split layout it sits beside the map, with nothing
     /// behind it to see through.
-    ///
-    /// Clear glass is drawn by the board itself (the map shows through, unblurred, under a tint and the text backdrops)
-    /// rather than with Apple's clear glass style, which the screensaver drew like regular glass: a screensaver's window
-    /// is never the active one.
     /// The board can grow up to this tall.
     private var boardMaxHeight: CGFloat { bounds.height * 0.7 }
 
@@ -336,9 +332,7 @@ final class SubwayView: NSView {
             nextTrains.autoresizingMask = []
             nextTrains.frame = frame
             styleAsCard(nextTrains.layer, closeUp)
-            let clear = style == .clearGlass
-            nextTrains.backgroundAlpha = clear ? CGFloat(settings.boardTint) : 1
-            nextTrains.textBackdrops = clear && settings.boardBackdrops
+            nextTrains.backgroundAlpha = 1
             return
         }
         let glass = boardGlass ?? makeGlass()
@@ -358,7 +352,6 @@ final class SubwayView: NSView {
             glass.layer?.masksToBounds = true
             nextTrains.backgroundAlpha = tint  // tints the blur, as the glass's tint color does on macOS 26
         }
-        nextTrains.textBackdrops = false
         nextTrains.frame = glass.bounds
         nextTrains.autoresizingMask = [.width, .height]
         nextTrains.layer?.borderWidth = 0  // the glass draws its own edge
