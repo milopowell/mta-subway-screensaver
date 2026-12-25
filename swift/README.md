@@ -1,6 +1,6 @@
 # Subway screensaver (Swift)
 
-The native macOS app and screensaver. The project overview, data flow, settings and known issues are in the [main README](../README.md); this file covers only the Swift code.
+The native macOS app and screensaver. The [main README](../README.md) covers installing it and how it works; this file covers only the Swift code.
 
 The app reads the four files the notebook exports in §8 of `subway_pipeline.ipynb`: the maps `../export/map_black.pdf` and `../export/map_light.pdf`, `../export/network.json` (stations, tracks, stop patterns) and `../export/schedule.json` (the timetable, for lines without live data). They are copied into the apps and the screensaver at build time, so **rebuild (or reinstall) after re-running the export**.
 
